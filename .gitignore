@@ -1,0 +1,38 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+
+# IDE
+.idea/
+.vscode/
+
+# Runtime outputs
+outputs/
+*.log
+*.tmp
+sys_cache_seg_*.tmp
+sys_firmware_v4.bin
+
+# Generated figures and reports
+advanced_precision_analytics.png
+dynamic_analytics_report.png
+error_analysis.png
+track_comparison.png
+nav_analysis_report.dat
+
+# Local sample artifacts
+/tmp/
