@@ -38,8 +38,11 @@ nav_analysis_report.dat
 
 # Local sample artifacts
 /tmp/
-data/
-rnx2rtkp
+data/*
+!data/环形道/
+data/环形道/*
+!data/环形道/环形道电子地图/
+!data/环形道/环形道电子地图/**
 
 # Generated tracks
 data/tracks/generated/

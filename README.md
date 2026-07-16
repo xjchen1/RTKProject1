@@ -2,7 +2,7 @@
 
 这是一个基于 RTKLIB `rnx2rtkp` 的移动基线 GNSS 处理项目，主要用于处理主站、从站观测数据，生成 moving-base/RTK 解算结果、轨迹、基线图、电子地图匹配验证和实验报告素材。
 
-这个 GitHub 仓库只放代码、配置和测试，不放原始数据和运行输出。另一台电脑需要把数据单独拷贝到约定目录后再运行。
+这个 GitHub 仓库放代码、配置、测试、环形道电子地图和 macOS ARM64 版本的 `rnx2rtkp`。原始观测数据和运行输出不放进仓库，另一台电脑需要把数据单独拷贝到约定目录后再运行。
 
 ## 项目在做什么
 
@@ -37,16 +37,23 @@
 └── pyproject.toml            # Python 包配置
 ```
 
+## 仓库已包含的内容
+
+- 代码、配置、测试和交接说明。
+- `data/环形道/环形道电子地图/`：环形道电子地图线段数据。
+- `rnx2rtkp`：macOS ARM64 版本的 RTKLIB 解算程序。
+
 ## 不随仓库上传的内容
 
 以下内容不在 GitHub 仓库里，需要在目标电脑上另行准备：
 
-- `data/`：原始 RINEX、NMEA、电子地图、轨迹文本等实验数据。
+- `data/rinex/`：常规 RINEX、NMEA、参考 `.pos` 等实验数据。
+- `data/tracks/`：原始轨迹文本或 KML。
+- `data/环形道/` 下除 `环形道电子地图/` 以外的原始观测、导航和日志数据。
 - `outputs/`：运行后生成的结果、图表、日志、汇总文件。
 - `result/`：旧版报告输出目录。
 - `.venv/`：本地 Python 虚拟环境。
 - `_cleanup_review_*/`：本地待删除归档目录。
-- `rnx2rtkp`：RTKLIB 解算程序可执行文件。如果目标电脑已有，可放到项目根目录；也可以在 `rtk_config.json` 里修改 `engine_bin` 指向它的位置。
 
 ## 目标电脑快速启动
 
@@ -69,10 +76,11 @@ python -m pip install -e .
 3. 准备 `rnx2rtkp`：
 
 ```bash
-# 方式一：把可执行文件放在项目根目录
+# 仓库已包含 macOS ARM64 版本。首次使用时确认可执行权限：
 chmod +x ./rnx2rtkp
 
-# 方式二：如果 rnx2rtkp 在其他位置，编辑 rtk_config.json
+# 如果目标电脑不是 macOS ARM64，通常需要替换为对应平台版本。
+# 如果 rnx2rtkp 在其他位置，编辑 rtk_config.json：
 # "engine_bin": "/path/to/rnx2rtkp"
 ```
 
@@ -84,7 +92,8 @@ chmod +x ./rnx2rtkp
 data/
 ├── rinex/        # 常规 RINEX/NMEA/参考 pos 文件
 ├── tracks/       # 原始轨迹文本或 KML
-└── 环形道/        # 环形道实验原始数据和电子地图
+└── 环形道/        # 环形道实验原始数据；电子地图目录已随仓库提供
+    └── 环形道电子地图/
 ```
 
 常规测试数据示例路径：
@@ -220,6 +229,6 @@ python3 -m compileall src *.py
 ## 交接注意事项
 
 - 这个仓库不包含实验数据；代码跑不起来时先检查 `data/` 路径是否和 README 约定一致。
-- `rnx2rtkp` 是外部解算程序，必须能执行，且 `rtk_config.json` 的 `engine_bin` 要指向正确位置。
+- `rnx2rtkp` 必须能执行，且 `rtk_config.json` 的 `engine_bin` 要指向正确位置；非 macOS ARM64 电脑需要替换对应平台版本。
 - 默认输出目录是 `outputs/`，不用提前提交或手工创建，脚本会按需生成。
 - 如果换 Windows 或 Intel Mac，原来的 `rnx2rtkp` 可执行文件可能不能用，需要换成对应平台版本。
