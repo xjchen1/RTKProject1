@@ -53,7 +53,7 @@
 1. 克隆代码：
 
 ```bash
-git clone <GitHub 仓库地址>
+git clone https://github.com/xjchen1/RTKProject1.git
 cd RTKProject1
 ```
 
