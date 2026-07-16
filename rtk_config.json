@@ -1,0 +1,26 @@
+{
+  "engine_bin": "./rnx2rtkp",
+  "solver": {
+    "pos_mode": "movingbase",
+    "frequency": "l1+l2",
+    "solution_type": "forward",
+    "elevation_mask": "15",
+    "dynamics": "off",
+    "navsys": "63",
+    "ambiguity_resolution": "fix-and-hold",
+    "ratio_threshold": "3.0",
+    "glonass_ar": "on",
+    "bds_ar": "on"
+  },
+  "outputs": {
+    "root": "outputs",
+    "results_dir": "results",
+    "reports_dir": "reports",
+    "figures_dir": "figures",
+    "logs_dir": "logs"
+  },
+  "plot": {
+    "show": false,
+    "style": "ggplot"
+  }
+}
