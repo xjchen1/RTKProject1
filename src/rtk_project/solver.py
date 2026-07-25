@@ -35,6 +35,9 @@ class NavigationSolver:
             "out-timendec=3",
             "out-height=ellipsoidal",
         ]
+        excluded_sats = cfg.get("excluded_sats")
+        if excluded_sats:
+            instructions.append(f"pos1-exclsats={excluded_sats}")
         destination.write_text("\n".join(instructions), encoding="utf-8")
         return destination
 
