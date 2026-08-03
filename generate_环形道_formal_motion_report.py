@@ -74,10 +74,10 @@ BASELINE_1 = RESULT_DIR / "主站_从站1_全程_0700_0745_ON.dat"
 BASELINE_2 = RESULT_DIR / "主站_从站2_全程_0700_0745_ON.dat"
 OCCLUSION_KML = ROOT / "outputs/环形道/kml/diagnostics/截图坐标段_电子地图匹配.kml"
 OCCLUSION_PLACEMARK = "截图原始坐标段_主站实际轨迹"
-# The KML segment was originally identified while inspecting the main vehicle's
-# second lap. This provenance label is not an anomaly time window and is never
-# used by spatial passage detection.
-DISCOVERY_SAMPLE = ("主站", 2)
+# The KML endpoints are copied from the main vehicle's third-lap observations
+# at 07:42:25 and 07:43:35. This provenance label is not an anomaly time window
+# and is never used by spatial passage detection.
+DISCOVERY_SAMPLE = ("主站", 3)
 DISCOVERY_ROLE = "发现样本"
 REPLICATION_ROLE = "重复验证样本"
 
@@ -766,6 +766,18 @@ def assign_coordinate_sample_roles(passages: pd.DataFrame) -> pd.DataFrame:
     return labeled
 
 
+def identify_kml_source_pass(passages: pd.DataFrame) -> tuple[str, int]:
+    """Identify which main-vehicle pass best reproduces the two KML endpoints."""
+    main = passages[passages["对象"] == "主站"].copy()
+    start_distance = pd.to_numeric(main["起点最近距离_m"], errors="coerce")
+    end_distance = pd.to_numeric(main["终点最近距离_m"], errors="coerce")
+    score = start_distance + end_distance
+    if not score.notna().any():
+        raise ValueError("主站通过记录缺少可用的KML端点距离")
+    best = main.loc[score.idxmin()]
+    return str(best["对象"]), int(best["圈次"])
+
+
 def coordinate_recurrence_summary(passages: pd.DataFrame) -> pd.DataFrame:
     """Summarize all passages and the independent replication subset separately."""
     scopes = [
@@ -821,6 +833,11 @@ def build_coordinate_passage_outputs(
             )
         )
     passages = pd.concat(per_vehicle, ignore_index=True)
+    identified_source = identify_kml_source_pass(passages)
+    if identified_source != DISCOVERY_SAMPLE:
+        raise ValueError(
+            f"KML端点最佳吻合通过为{identified_source}，与记录来源{DISCOVERY_SAMPLE}不一致"
+        )
     enriched = enrich_coordinate_passages(
         passages,
         rinex_summaries,

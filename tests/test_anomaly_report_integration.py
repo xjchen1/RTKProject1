@@ -434,7 +434,8 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
                         "对象": vehicle,
                         "圈次": lap,
                         "是否定位解中断": True,
-                        "是否异常段重叠": vehicle != "主站" or lap != 2,
+                        "是否异常段重叠": (vehicle, lap)
+                        not in {("主站", 2), ("从站2", 2), ("从站2", 3)},
                         "是否完整通过坐标段": not (vehicle == "从站1" and lap == 3),
                     }
                 )
@@ -443,11 +444,37 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         discovery = passages[passages["样本性质/验证角色"] == "发现样本"]
         summary = report.coordinate_recurrence_summary(passages).set_index("统计口径")
 
-        self.assertEqual(discovery[["对象", "圈次"]].values.tolist(), [["主站", 2]])
+        self.assertEqual(discovery[["对象", "圈次"]].values.tolist(), [["主站", 3]])
         self.assertEqual(int(summary.loc["全部坐标段通过", "样本数"]), 9)
         self.assertEqual(int(summary.loc["独立重复验证", "样本数"]), 8)
         self.assertEqual(int(summary.loc["独立重复验证", "定位解中断数"]), 8)
-        self.assertEqual(int(summary.loc["独立重复验证", "异常段重叠数"]), 8)
+        self.assertEqual(int(summary.loc["独立重复验证", "异常段重叠数"]), 5)
+
+    def test_real_main_third_pass_best_matches_kml_endpoints(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        loop = report.build_main_loop(report.load_electronic_map(report.MAP_DIR))
+        main = report.filter_time_range(
+            report.load_llh_solution(report.BASE_SINGLE_POS, status_filter="single"),
+            report.FULL_START,
+            report.END,
+        )
+        trajectories = {"主站": main}
+        common_zero = report.main_formal_start_station(trajectories, loop)
+        windows = report._lap_windows_for_trajectory(
+            "主站", main, loop, common_zero
+        )
+        start_lonlat, end_lonlat = report.load_occlusion_coordinate_segment()
+        passages = report.find_coordinate_segment_passes(
+            "主站", main, windows, start_lonlat, end_lonlat
+        )
+
+        source = report.identify_kml_source_pass(passages)
+        third = passages[passages["圈次"] == 3].iloc[0]
+
+        self.assertEqual(len(passages), 3)
+        self.assertEqual(source, ("主站", 3))
+        self.assertLess(float(third["起点最近距离_m"]), 1e-6)
+        self.assertLess(float(third["终点最近距离_m"]), 0.001)
 
 
 if __name__ == "__main__":
