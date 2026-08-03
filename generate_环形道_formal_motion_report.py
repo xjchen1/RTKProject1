@@ -12,6 +12,8 @@
 
 import math
 import sys
+from concurrent.futures import ProcessPoolExecutor
+from itertools import repeat
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -27,6 +29,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from rtk_project.anomaly_analysis import (  # noqa: E402
+    CONTINUITY_DIAGNOSIS_COLUMNS,
     anomaly_mask,
     build_rinex_epoch_summary,
     common_satellite_metrics,
@@ -86,6 +89,49 @@ SPEED_STAGE_TARGETS = [
     ("50 km/h速度阶段", 50.0),
     ("80 km/h速度阶段", 80.0),
 ]
+RINEX_QUALITY_COLUMNS = [
+    "观测卫星数最小",
+    "观测卫星数中位数",
+    "GPS卫星数最小",
+    "GPS卫星数中位数",
+    "GLO卫星数最小",
+    "GLO卫星数中位数",
+    "BDS卫星数最小",
+    "BDS卫星数中位数",
+    "SNR中位数_dBHz",
+    "历元SNR_P10中位数_dBHz",
+    "Doppler可用卫星数最小",
+    "Doppler可用卫星数中位数",
+    "Doppler可解历元数",
+    "Doppler可解率_pct",
+    "Doppler可解率口径",
+]
+COMMON_SATELLITE_COLUMNS = ["共同卫星历元数", "共同卫星数最小", "共同卫星数中位数"]
+SOLUTION_QUALITY_COLUMNS = [
+    "定位解质量历元数",
+    "定位解Q分布",
+    "定位解Fix历元数",
+    "定位解Float历元数",
+    "定位解Single历元数",
+    "定位解其他Q历元数",
+    "定位解Fix率_pct",
+    "定位解Float率_pct",
+    "定位解Single率_pct",
+    "定位解卫星数分布",
+    "定位解卫星数最小",
+    "定位解卫星数中位数",
+    "定位解ratio有效历元数",
+    "定位解ratio最小",
+    "定位解ratio中位数",
+    "定位解ratio_P10",
+    "定位解质量统计口径",
+]
+RINEX_DIAGNOSIS_OUTPUT_COLUMNS = [
+    *CONTINUITY_DIAGNOSIS_COLUMNS,
+    *RINEX_QUALITY_COLUMNS,
+    *COMMON_SATELLITE_COLUMNS,
+    *SOLUTION_QUALITY_COLUMNS,
+]
 
 
 def main() -> int:
@@ -130,10 +176,7 @@ def main() -> int:
         matched_by_vehicle,
         fixed_centerline_pieces,
     )
-    build_rinex_continuity_outputs(
-        exclusion_detail,
-        {vehicle: trajectory.index for vehicle, trajectory in full_period_trajectories.items()},
-    )
+    build_rinex_continuity_outputs(exclusion_detail, load_continuity_solution_frames())
     speed_summary, projected_speed_summary, speed_stage_summary = build_speed_and_lap_outputs(
         main_loop,
         fixed_centerline_pieces,
@@ -361,54 +404,144 @@ def build_anomaly_outputs(matched_by_vehicle, reference_track_pieces):
 def enrich_rinex_diagnosis(
     diagnosis: pd.DataFrame,
     summaries: dict[str, pd.DataFrame],
+    solution_frames_by_vehicle: dict[str, pd.DataFrame],
     padding_s: float = 30,
 ) -> pd.DataFrame:
-    """Add per-window RINEX quality and base-rover shared-satellite fields."""
+    """Add RINEX signal quality and unfiltered solution-quality fields."""
     rows = []
     for _, row in diagnosis.iterrows():
         vehicle = row["对象"]
         start = pd.Timestamp(row["异常开始"]) - pd.Timedelta(seconds=padding_s)
         end = pd.Timestamp(row["异常结束"]) + pd.Timedelta(seconds=padding_s)
         window = summaries[vehicle].loc[start:end]
-        enriched = row.to_dict()
-        enriched.update(
-            {
-                "观测卫星数最小": int(window["satellite_count"].min()) if len(window) else 0,
-                "观测卫星数中位数": float(window["satellite_count"].median()) if len(window) else np.nan,
-                "SNR中位数_dBHz": float(window["snr_median_dbhz"].median()) if len(window) else np.nan,
-                "Doppler可用卫星数最小": (
-                    int(window["gps_l1_doppler_usable_count"].min()) if len(window) else 0
-                ),
-            }
-        )
+        solution_window = solution_frames_by_vehicle[vehicle].loc[start:end]
+        solution_window = solution_window[~solution_window.index.duplicated(keep="last")]
+        enriched = {column: np.nan for column in RINEX_DIAGNOSIS_OUTPUT_COLUMNS}
+        enriched.update(row.to_dict())
+        enriched.update(rinex_window_quality_metrics(window))
         if vehicle != "主站":
             enriched.update(common_satellite_metrics(summaries["主站"], summaries[vehicle], start, end))
+        enriched.update(solution_window_quality_metrics(solution_window))
         rows.append(enriched)
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=RINEX_DIAGNOSIS_OUTPUT_COLUMNS)
+
+
+def rinex_window_quality_metrics(window: pd.DataFrame) -> dict[str, object]:
+    def minimum(column):
+        return int(window[column].min()) if len(window) else 0
+
+    def median(column):
+        return float(window[column].median()) if len(window) else np.nan
+
+    solvable_epochs = int((window["gps_l1_doppler_usable_count"] >= 4).sum()) if len(window) else 0
+    return {
+        "观测卫星数最小": minimum("satellite_count"),
+        "观测卫星数中位数": median("satellite_count"),
+        "GPS卫星数最小": minimum("gps_count"),
+        "GPS卫星数中位数": median("gps_count"),
+        "GLO卫星数最小": minimum("glo_count"),
+        "GLO卫星数中位数": median("glo_count"),
+        "BDS卫星数最小": minimum("bds_count"),
+        "BDS卫星数中位数": median("bds_count"),
+        "SNR中位数_dBHz": median("snr_median_dbhz"),
+        "历元SNR_P10中位数_dBHz": median("snr_p10_dbhz"),
+        "Doppler可用卫星数最小": minimum("gps_l1_doppler_usable_count"),
+        "Doppler可用卫星数中位数": median("gps_l1_doppler_usable_count"),
+        "Doppler可解历元数": solvable_epochs,
+        "Doppler可解率_pct": float(solvable_epochs / len(window) * 100.0) if len(window) else np.nan,
+        "Doppler可解率口径": (
+            "GPS L1 D1C与S1C有效、S1C>=30 dBHz且可用卫星数>=4；分母=窗口内RINEX实际历元数"
+        ),
+    }
+
+
+def solution_window_quality_metrics(window: pd.DataFrame) -> dict[str, object]:
+    count = len(window)
+    q = pd.to_numeric(window.get("Q", pd.Series(index=window.index, dtype=float)), errors="coerce")
+    q_counts = q.dropna().astype(int).value_counts().sort_index()
+    fix_count = int((q == 1).sum())
+    float_count = int((q == 2).sum())
+    single_count = int((q == 5).sum())
+    other_count = int(q.notna().sum() - fix_count - float_count - single_count)
+    ns = pd.to_numeric(window.get("ns", pd.Series(index=window.index, dtype=float)), errors="coerce").dropna()
+    ratio = pd.to_numeric(window.get("ratio", pd.Series(index=window.index, dtype=float)), errors="coerce").dropna()
+    ns_counts = ns.astype(int).value_counts().sort_index()
+
+    def rate(value):
+        return float(value / count * 100.0) if count else np.nan
+
+    return {
+        "定位解质量历元数": count,
+        "定位解Q分布": ";".join(f"Q{key}:{value}" for key, value in q_counts.items()),
+        "定位解Fix历元数": fix_count,
+        "定位解Float历元数": float_count,
+        "定位解Single历元数": single_count,
+        "定位解其他Q历元数": other_count,
+        "定位解Fix率_pct": rate(fix_count),
+        "定位解Float率_pct": rate(float_count),
+        "定位解Single率_pct": rate(single_count),
+        "定位解卫星数分布": ";".join(f"{key}:{value}" for key, value in ns_counts.items()),
+        "定位解卫星数最小": float(ns.min()) if len(ns) else np.nan,
+        "定位解卫星数中位数": float(ns.median()) if len(ns) else np.nan,
+        "定位解ratio有效历元数": len(ratio),
+        "定位解ratio最小": float(ratio.min()) if len(ratio) else np.nan,
+        "定位解ratio中位数": float(ratio.median()) if len(ratio) else np.nan,
+        "定位解ratio_P10": float(ratio.quantile(0.1)) if len(ratio) else np.nan,
+        "定位解质量统计口径": "分母=窗口内未按Q状态过滤的定位解实际历元数",
+    }
+
+
+def load_continuity_solution_frames() -> dict[str, pd.DataFrame]:
+    """Load unfiltered solution epochs over the complete padded formal scope."""
+    start = pd.Timestamp(START) - pd.Timedelta(seconds=30)
+    end = pd.Timestamp(END) + pd.Timedelta(seconds=30)
+    return {
+        "主站": filter_time_range(load_llh_solution(BASE_SINGLE_POS, status_filter="all"), start, end),
+        "从站1": filter_time_range(load_baseline_solution(BASELINE_1, status_filter="all"), start, end),
+        "从站2": filter_time_range(load_baseline_solution(BASELINE_2, status_filter="all"), start, end),
+    }
 
 
 def build_rinex_continuity_outputs(
     anomaly_detail: pd.DataFrame,
-    solution_times_by_vehicle: dict[str, pd.DatetimeIndex],
+    solution_frames_by_vehicle: dict[str, pd.DataFrame],
     obs_files=None,
 ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
     """Build and persist RINEX/solution diagnostics for every anomaly segment."""
     if obs_files is None:
         obs_files = OBS_FILES
-    summaries = {
-        vehicle: build_rinex_epoch_summary(obs_files[vehicle])
-        for vehicle in ["主站", "从站1", "从站2"]
-    }
+    ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = ANOMALY_REPORT_DIR / "环形道_正式运动段_异常段_RINEX与定位解连续性.csv"
+    if anomaly_detail.empty:
+        empty = pd.DataFrame(columns=RINEX_DIAGNOSIS_OUTPUT_COLUMNS)
+        empty.to_csv(output_path, index=False, encoding="utf-8-sig")
+        return empty, {}
+    vehicles = ["主站", "从站1", "从站2"]
+    rinex_start = pd.Timestamp(START) - pd.Timedelta(seconds=30)
+    rinex_end = pd.Timestamp(END) + pd.Timedelta(seconds=30)
+    paths = [obs_files[vehicle] for vehicle in vehicles]
+    with ProcessPoolExecutor(max_workers=len(vehicles)) as executor:
+        frames = executor.map(
+            build_rinex_epoch_summary,
+            paths,
+            repeat(rinex_start),
+            repeat(rinex_end),
+        )
+        summaries = dict(zip(vehicles, frames))
     diagnosis = diagnose_continuity_windows(
         anomaly_detail,
         summaries,
-        solution_times_by_vehicle,
+        solution_frames_by_vehicle,
         padding_s=30,
     )
-    enriched = enrich_rinex_diagnosis(diagnosis, summaries, padding_s=30)
-    ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    enriched = enrich_rinex_diagnosis(
+        diagnosis,
+        summaries,
+        solution_frames_by_vehicle,
+        padding_s=30,
+    )
     enriched.to_csv(
-        ANOMALY_REPORT_DIR / "环形道_正式运动段_异常段_RINEX与定位解连续性.csv",
+        output_path,
         index=False,
         encoding="utf-8-sig",
     )

@@ -314,6 +314,68 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(result.iloc[0]["RINEX_缺失历元数"], 30)
         self.assertEqual(result.iloc[0]["RINEX_中断次数"], 0)
 
+    def test_q_status_changes_do_not_remove_solution_epochs(self):
+        anomaly_time = pd.Timestamp("2026-04-16 07:20:30")
+        detail = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "异常类型": "短时异常段",
+                    "开始时间": anomaly_time,
+                    "结束时间": anomaly_time,
+                }
+            ]
+        )
+        times = pd.date_range(anomaly_time - pd.Timedelta(seconds=30), periods=61, freq="s")
+        solution = pd.DataFrame(
+            {"Q": ([1] * 20) + ([2] * 20) + ([5] * 21)},
+            index=times,
+        )
+
+        result = anomaly_analysis.diagnose_continuity_windows(
+            detail,
+            {"主站": pd.DataFrame(index=times)},
+            {"主站": solution},
+        )
+
+        self.assertEqual(result.iloc[0]["定位解_实际历元数"], 61)
+        self.assertEqual(result.iloc[0]["定位解_缺失历元数"], 0)
+        self.assertEqual(result.iloc[0]["连续性结论"], "RINEX和定位解均连续")
+
+    def test_complete_late_main_solution_avoids_false_end_of_formal_segment_interruptions(self):
+        detail = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "异常类型": "短时异常段",
+                    "开始时间": pd.Timestamp("2026-04-16 07:44:37"),
+                    "结束时间": pd.Timestamp("2026-04-16 07:44:38"),
+                },
+                {
+                    "对象": "主站",
+                    "异常类型": "短时异常段",
+                    "开始时间": pd.Timestamp("2026-04-16 07:44:44"),
+                    "结束时间": pd.Timestamp("2026-04-16 07:44:44"),
+                },
+            ]
+        )
+        times = pd.date_range("2026-04-16 07:44:07", "2026-04-16 07:45:14", freq="s")
+        full_solution = pd.DataFrame({"Q": [5] * len(times)}, index=times)
+
+        result = anomaly_analysis.diagnose_continuity_windows(
+            detail,
+            {"主站": pd.DataFrame(index=times)},
+            {"主站": full_solution},
+        )
+
+        self.assertEqual(result["定位解_缺失历元数"].tolist(), [0, 0])
+        self.assertEqual(result["连续性结论"].tolist(), ["RINEX和定位解均连续"] * 2)
+
+    def test_empty_diagnosis_has_fixed_columns(self):
+        result = anomaly_analysis.diagnose_continuity_windows(pd.DataFrame(), {}, {})
+
+        self.assertEqual(result.columns.tolist(), anomaly_analysis.CONTINUITY_DIAGNOSIS_COLUMNS)
+
     def test_distinguishes_all_rinex_and_solution_continuity_outcomes(self):
         anomaly_start = pd.Timestamp("2026-04-16 07:20:02")
         anomaly_end = pd.Timestamp("2026-04-16 07:20:04")
@@ -395,8 +457,15 @@ class ContinuityTests(unittest.TestCase):
             coords={"time": times, "sv": satellites},
         )
 
-        with patch("georinex.load", return_value=dataset):
-            result = anomaly_analysis.build_rinex_epoch_summary("fake.obs")
+        start = pd.Timestamp("2026-04-16 07:19:30")
+        end = pd.Timestamp("2026-04-16 07:20:30")
+        with patch("georinex.load", return_value=dataset) as load_rinex:
+            result = anomaly_analysis.build_rinex_epoch_summary("fake.obs", start, end)
+
+        load_rinex.assert_called_once_with(
+            "fake.obs",
+            tlim=(start.to_pydatetime(), end.to_pydatetime()),
+        )
 
         self.assertTrue(result.index.is_monotonic_increasing)
         self.assertTrue(result.index.is_unique)
@@ -415,6 +484,11 @@ class ContinuityTests(unittest.TestCase):
         )
         self.assertEqual(result.loc[times[0], "gps_l1_doppler_usable_count"], 1)
         self.assertEqual(result.loc[times[1], "gps_l1_doppler_usable_count"], 0)
+        self.assertEqual(result.loc[times[0], "satellite_count"], 3)
+        self.assertEqual(result.loc[times[0], "gps_count"], 1)
+        self.assertEqual(result.loc[times[0], "glo_count"], 1)
+        self.assertEqual(result.loc[times[0], "bds_count"], 1)
+        self.assertAlmostEqual(result.loc[times[0], "snr_median_dbhz"], 40.0)
 
 
 if __name__ == "__main__":

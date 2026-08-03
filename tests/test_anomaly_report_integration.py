@@ -2,7 +2,7 @@ import importlib
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pandas as pd
 
@@ -121,7 +121,11 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
             {
                 "observed_sats": [("G01", "G02", "R01")] * len(index),
                 "satellite_count": [3] * len(index),
+                "gps_count": [2] * len(index),
+                "glo_count": [1] * len(index),
+                "bds_count": [0] * len(index),
                 "snr_median_dbhz": [42.0] * len(index),
+                "snr_p10_dbhz": [36.0] * len(index),
                 "gps_l1_doppler_usable_count": [2] * len(index),
             },
             index=index,
@@ -130,13 +134,29 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
             {
                 "observed_sats": [("G02", "R01", "C01")] * len(index),
                 "satellite_count": [3] * len(index),
+                "gps_count": [1] * len(index),
+                "glo_count": [1] * len(index),
+                "bds_count": [1] * len(index),
                 "snr_median_dbhz": [38.0] * len(index),
+                "snr_p10_dbhz": [32.0] * len(index),
                 "gps_l1_doppler_usable_count": [1] * len(index),
             },
             index=index,
         )
 
-        result = report.enrich_rinex_diagnosis(diagnosis, {"主站": base, "从站1": rover})
+        solution = pd.DataFrame(
+            {
+                "Q": ([1] * 20) + ([2] * 20) + ([5] * 22),
+                "ns": [9] * len(index),
+                "ratio": [2.5] * len(index),
+            },
+            index=index,
+        )
+        result = report.enrich_rinex_diagnosis(
+            diagnosis,
+            {"主站": base, "从站1": rover},
+            {"从站1": solution},
+        )
 
         row = result.iloc[0]
         self.assertEqual(row["观测卫星数最小"], 3)
@@ -144,6 +164,93 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertEqual(row["Doppler可用卫星数最小"], 1)
         self.assertEqual(row["共同卫星历元数"], 62)
         self.assertEqual(row["共同卫星数最小"], 2)
+        self.assertEqual(row["GPS卫星数最小"], 1)
+        self.assertEqual(row["Doppler可解率_pct"], 0.0)
+        self.assertEqual(row["定位解质量历元数"], 62)
+        self.assertEqual(row["定位解Fix历元数"], 20)
+        self.assertEqual(row["定位解Float历元数"], 20)
+        self.assertEqual(row["定位解Single历元数"], 22)
+        self.assertEqual(row["定位解卫星数最小"], 9)
+        self.assertEqual(row["定位解卫星数分布"], "9:62")
+        self.assertEqual(row["定位解ratio有效历元数"], 62)
+        self.assertEqual(row["定位解ratio中位数"], 2.5)
+
+    def test_main_diagnosis_keeps_common_satellite_fields_empty(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        start = pd.Timestamp("2026-04-16 07:20:00")
+        diagnosis = pd.DataFrame(
+            [{"对象": "主站", "异常类型": "短时异常段", "异常开始": start, "异常结束": start}]
+        )
+        index = pd.date_range(start - pd.Timedelta(seconds=30), periods=61, freq="s")
+        summary = pd.DataFrame(
+            {
+                "observed_sats": [("G01",)] * len(index),
+                "satellite_count": [1] * len(index),
+                "gps_count": [1] * len(index),
+                "glo_count": [0] * len(index),
+                "bds_count": [0] * len(index),
+                "snr_median_dbhz": [40.0] * len(index),
+                "snr_p10_dbhz": [35.0] * len(index),
+                "gps_l1_doppler_usable_count": [1] * len(index),
+            },
+            index=index,
+        )
+        solution = pd.DataFrame({"Q": 5, "ns": 8, "ratio": 0.0}, index=index)
+
+        result = report.enrich_rinex_diagnosis(
+            diagnosis,
+            {"主站": summary},
+            {"主站": solution},
+        )
+
+        self.assertTrue(pd.isna(result.iloc[0]["共同卫星历元数"]))
+        self.assertTrue(pd.isna(result.iloc[0]["共同卫星数最小"]))
+        self.assertTrue(pd.isna(result.iloc[0]["共同卫星数中位数"]))
+
+    def test_loads_unfiltered_solution_epochs_for_full_padded_scope(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        start = pd.Timestamp(report.START) - pd.Timedelta(seconds=31)
+        end = pd.Timestamp(report.END) + pd.Timedelta(seconds=31)
+        index = pd.date_range(start, end, freq="s")
+        base = pd.DataFrame({"Q": [5] * len(index), "ns": 8, "ratio": 0.0}, index=index)
+        rover1 = pd.DataFrame({"Q": ([1, 2, 5] * ((len(index) // 3) + 1))[: len(index)], "ns": 8, "ratio": 2.0}, index=index)
+        rover2 = rover1.copy()
+
+        with (
+            patch.object(report, "load_llh_solution", return_value=base) as load_llh,
+            patch.object(report, "load_baseline_solution", side_effect=[rover1, rover2]) as load_baseline,
+        ):
+            result = report.load_continuity_solution_frames()
+
+        load_llh.assert_called_once_with(report.BASE_SINGLE_POS, status_filter="all")
+        self.assertEqual(
+            load_baseline.call_args_list,
+            [
+                call(report.BASELINE_1, status_filter="all"),
+                call(report.BASELINE_2, status_filter="all"),
+            ],
+        )
+        expected_start = pd.Timestamp(report.START) - pd.Timedelta(seconds=30)
+        expected_end = pd.Timestamp(report.END) + pd.Timedelta(seconds=30)
+        self.assertEqual(result["主站"].index.min(), expected_start)
+        self.assertEqual(result["主站"].index.max(), expected_end)
+        self.assertEqual(set(result["从站1"]["Q"]), {1, 2, 5})
+
+    def test_empty_anomaly_output_skips_rinex_and_writes_readable_header(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(report, "ANOMALY_REPORT_DIR", Path(temp_dir)),
+                patch.object(report, "build_rinex_epoch_summary") as build_summary,
+            ):
+                result, summaries = report.build_rinex_continuity_outputs(pd.DataFrame(), {})
+
+            written = pd.read_csv(Path(temp_dir) / "环形道_正式运动段_异常段_RINEX与定位解连续性.csv")
+
+        build_summary.assert_not_called()
+        self.assertTrue(result.empty)
+        self.assertEqual(summaries, {})
+        self.assertEqual(written.columns.tolist(), report.RINEX_DIAGNOSIS_OUTPUT_COLUMNS)
 
     def test_report_writes_rinex_and_solution_continuity_csv(self):
         self.assertIn("环形道_正式运动段_异常段_RINEX与定位解连续性.csv", self.source)

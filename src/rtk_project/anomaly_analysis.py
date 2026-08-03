@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -43,6 +44,28 @@ RINEX_SUMMARY_COLUMNS = [
     "snr_median_dbhz",
     "snr_p10_dbhz",
     "gps_l1_doppler_usable_count",
+]
+CONTINUITY_METRIC_COLUMNS = [
+    "请求窗口开始",
+    "请求窗口结束",
+    "有效窗口开始",
+    "有效窗口结束",
+    "名义采样间隔_s",
+    "理论历元数",
+    "实际历元数",
+    "完整率_pct",
+    "缺失历元数",
+    "最大时间间隔_s",
+    "中断次数",
+]
+CONTINUITY_DIAGNOSIS_COLUMNS = [
+    "对象",
+    "异常类型",
+    "异常开始",
+    "异常结束",
+    *[f"RINEX_{column}" for column in CONTINUITY_METRIC_COLUMNS],
+    *[f"定位解_{column}" for column in CONTINUITY_METRIC_COLUMNS],
+    "连续性结论",
 ]
 
 
@@ -196,7 +219,7 @@ def continuity_metrics(
 def diagnose_continuity_windows(
     anomaly_detail: pd.DataFrame,
     rinex_epoch_summary_by_vehicle: dict[str, pd.DataFrame],
-    solution_times_by_vehicle: dict[str, pd.DatetimeIndex],
+    solution_times_by_vehicle: dict[str, pd.DatetimeIndex | pd.DataFrame],
     padding_s: float = 30,
 ) -> pd.DataFrame:
     """Diagnose RINEX observations and positioning solutions independently."""
@@ -209,8 +232,10 @@ def diagnose_continuity_windows(
         end = anomaly_end + pd.Timedelta(seconds=padding_s)
         rinex_frame = rinex_epoch_summary_by_vehicle[vehicle]
         rinex = continuity_metrics(rinex_frame.index, start, end)
+        solution_source = solution_times_by_vehicle[vehicle]
+        solution_times = solution_source.index if isinstance(solution_source, pd.DataFrame) else solution_source
         solution = continuity_metrics(
-            solution_times_by_vehicle[vehicle],
+            solution_times,
             start,
             end,
             rinex["名义采样间隔_s"],
@@ -244,51 +269,77 @@ def diagnose_continuity_windows(
                 "连续性结论": conclusion,
             }
         )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=CONTINUITY_DIAGNOSIS_COLUMNS)
 
 
-def build_rinex_epoch_summary(obs_path) -> pd.DataFrame:
+def build_rinex_epoch_summary(obs_path, start=None, end=None) -> pd.DataFrame:
     """Load a RINEX observation file into a unique, ordered epoch summary."""
     import georinex as gr
 
-    obs = gr.load(obs_path)
+    if (start is None) != (end is None):
+        raise ValueError("start and end must be provided together")
+    tlim = None
+    if start is not None:
+        tlim = (pd.Timestamp(start).to_pydatetime(), pd.Timestamp(end).to_pydatetime())
+    obs = gr.load(obs_path, tlim=tlim) if tlim is not None else gr.load(obs_path)
     if "time" not in obs.coords or "sv" not in obs.coords:
         raise ValueError("RINEX observations must contain time and sv coordinates")
     times = pd.DatetimeIndex(obs.time.values)
     if times.hasnans:
         raise ValueError("RINEX observations contain NaT epochs")
     satellites = np.asarray(obs.sv.values).astype(str)
-    any_observation = obs.to_array().notnull().any(dim="variable")
+    observation_values = np.asarray(
+        obs.to_array(dim="variable").transpose("variable", "time", "sv").values,
+        dtype=float,
+    )
+    present_mask = np.isfinite(observation_values).any(axis=0)
     snr_names = [name for name in obs.data_vars if name.startswith("S")]
     gps_mask = np.asarray([satellite.startswith("G") for satellite in satellites], dtype=bool)
-    rows = []
-    for position, timestamp in enumerate(times):
-        present_mask = np.asarray(any_observation.isel(time=position).values, dtype=bool)
-        present = satellites[present_mask]
-        snr_values = []
-        for name in snr_names:
-            values = np.asarray(obs[name].isel(time=position).values, dtype=float).reshape(-1)
-            snr_values.extend(values[np.isfinite(values)].tolist())
-        if "D1C" in obs and "S1C" in obs:
-            d1c = np.asarray(obs["D1C"].isel(time=position).values, dtype=float).reshape(-1)
-            s1c = np.asarray(obs["S1C"].isel(time=position).values, dtype=float).reshape(-1)
-            doppler_usable = int(np.sum(np.isfinite(d1c) & np.isfinite(s1c) & (s1c >= 30.0) & gps_mask))
-        else:
-            doppler_usable = 0
-        rows.append(
-            {
-                "time": pd.Timestamp(timestamp),
-                "observed_sats": tuple(present.tolist()),
-                "satellite_count": int(len(present)),
-                "gps_count": int(sum(sat.startswith("G") for sat in present)),
-                "glo_count": int(sum(sat.startswith("R") for sat in present)),
-                "bds_count": int(sum(sat.startswith("C") for sat in present)),
-                "snr_median_dbhz": float(np.median(snr_values)) if snr_values else np.nan,
-                "snr_p10_dbhz": float(np.percentile(snr_values, 10)) if snr_values else np.nan,
-                "gps_l1_doppler_usable_count": doppler_usable,
-            }
-        )
-    frame = pd.DataFrame(rows, columns=["time", *RINEX_SUMMARY_COLUMNS]).set_index("time").sort_index()
+    gps_present = present_mask & gps_mask[np.newaxis, :]
+    glo_mask = np.asarray([satellite.startswith("R") for satellite in satellites], dtype=bool)
+    bds_mask = np.asarray([satellite.startswith("C") for satellite in satellites], dtype=bool)
+
+    if snr_names:
+        snr_values = np.stack(
+            [
+                np.asarray(obs[name].transpose("time", "sv").values, dtype=float)
+                for name in snr_names
+            ],
+            axis=1,
+        ).reshape(len(times), -1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            snr_median = np.nanmedian(snr_values, axis=1)
+            snr_p10 = np.nanpercentile(snr_values, 10, axis=1)
+    else:
+        snr_median = np.full(len(times), np.nan)
+        snr_p10 = np.full(len(times), np.nan)
+
+    if "D1C" in obs and "S1C" in obs:
+        d1c = np.asarray(obs["D1C"].transpose("time", "sv").values, dtype=float)
+        s1c = np.asarray(obs["S1C"].transpose("time", "sv").values, dtype=float)
+        doppler_usable = (
+            np.isfinite(d1c)
+            & np.isfinite(s1c)
+            & (s1c >= 30.0)
+            & gps_mask[np.newaxis, :]
+        ).sum(axis=1)
+    else:
+        doppler_usable = np.zeros(len(times), dtype=int)
+
+    frame = pd.DataFrame(
+        {
+            "observed_sats": [tuple(satellites[mask].tolist()) for mask in present_mask],
+            "satellite_count": present_mask.sum(axis=1).astype(int),
+            "gps_count": gps_present.sum(axis=1).astype(int),
+            "glo_count": (present_mask & glo_mask[np.newaxis, :]).sum(axis=1).astype(int),
+            "bds_count": (present_mask & bds_mask[np.newaxis, :]).sum(axis=1).astype(int),
+            "snr_median_dbhz": snr_median,
+            "snr_p10_dbhz": snr_p10,
+            "gps_l1_doppler_usable_count": doppler_usable.astype(int),
+        },
+        index=times,
+    ).sort_index()
     if frame.index.has_duplicates:
         frame = _merge_duplicate_rinex_epochs(frame)
     return frame[RINEX_SUMMARY_COLUMNS]
