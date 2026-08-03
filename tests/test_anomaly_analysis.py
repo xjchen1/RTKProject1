@@ -1,3 +1,4 @@
+import inspect
 import unittest
 from unittest.mock import patch
 
@@ -278,6 +279,82 @@ class CoordinatePassageTests(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result.iloc[0]["进入时间"], times[0])
         self.assertEqual(result.iloc[0]["离开时间"], times[1])
+
+    def test_nearby_visits_never_cross_pair_endpoints_between_visits(self):
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        fraction_20m = 20.0 / 249.0
+        near_end = (
+            self.END[0] - (self.END[0] - self.START[0]) * fraction_20m,
+            self.END[1] - (self.END[1] - self.START[1]) * fraction_20m,
+        )
+        near_start = (
+            self.START[0] + (self.END[0] - self.START[0]) * fraction_20m,
+            self.START[1] + (self.END[1] - self.START[1]) * fraction_20m,
+        )
+        off_corridor = (self.START[0] + 0.002, self.START[1] - 0.002)
+        times = [start + pd.Timedelta(seconds=value) for value in [0, 10, 20, 30, 40]]
+        trajectory = self.trajectory(
+            times, [self.START, near_end, off_corridor, near_start, self.END]
+        )
+
+        result = anomaly_analysis.find_coordinate_segment_passes(
+            "主站", trajectory, [(1, times[0], times[-1])], self.START, self.END
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result.iloc[0]["进入时间"], times[0])
+        self.assertEqual(result.iloc[0]["离开时间"], times[1])
+
+    def test_short_solution_gap_does_not_split_one_corridor_visit(self):
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        trajectory = self.trajectory(
+            [start, start + pd.Timedelta(seconds=26)], [self.START, self.END]
+        )
+
+        result = anomaly_analysis.find_coordinate_segment_passes(
+            "从站2",
+            trajectory,
+            [(1, start, start + pd.Timedelta(seconds=26))],
+            self.START,
+            self.END,
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertTrue(result.iloc[0]["是否完整通过坐标段"])
+
+    def test_passage_default_endpoint_extension_is_ten_metres(self):
+        segment_length_m = float(
+            anomaly_analysis._endpoint_distance_m(
+                [self.END[0]], [self.END[1]], self.START
+            )[0]
+        )
+        fraction_15m = 15.0 / segment_length_m
+        beyond_start = (
+            self.START[0] - (self.END[0] - self.START[0]) * fraction_15m,
+            self.START[1] - (self.END[1] - self.START[1]) * fraction_15m,
+        )
+        default_mask = anomaly_analysis.coordinate_corridor_mask(
+            [beyond_start[0]],
+            [beyond_start[1]],
+            self.START,
+            self.END,
+        )
+        extended_mask = anomaly_analysis.coordinate_corridor_mask(
+            [beyond_start[0]],
+            [beyond_start[1]],
+            self.START,
+            self.END,
+            endpoint_extension_m=20.0,
+        )
+
+        self.assertFalse(default_mask[0])
+        self.assertTrue(extended_mask[0])
+        self.assertEqual(
+            inspect.signature(anomaly_analysis.find_coordinate_segment_passes)
+            .parameters["endpoint_extension_m"]
+            .default,
+            10.0,
+        )
 
     def test_retains_terminal_partial_pass_only_after_substantial_corridor_progress(self):
         start = pd.Timestamp("2026-04-16 07:44:45")

@@ -244,7 +244,8 @@ def find_coordinate_segment_passes(
     end_lonlat,
     endpoint_tolerance_m: float = 30.0,
     lateral_buffer_m: float = 20.0,
-    endpoint_extension_m: float = 30.0,
+    endpoint_extension_m: float = 10.0,
+    maximum_visit_gap_s: float = 35.0,
     maximum_passage_duration_s: float = 120.0,
     minimum_partial_progress_fraction: float = 0.25,
 ) -> pd.DataFrame:
@@ -260,6 +261,7 @@ def find_coordinate_segment_passes(
         raise ValueError("trajectory index must be a NaT-free DatetimeIndex")
     if (
         endpoint_tolerance_m < 0
+        or maximum_visit_gap_s <= 0
         or maximum_passage_duration_s <= 0
         or not 0 < minimum_partial_progress_fraction < 1
     ):
@@ -298,28 +300,66 @@ def find_coordinate_segment_passes(
         )
         start_distance = _endpoint_distance_m(lon, lat, start_lonlat)
         end_distance = _endpoint_distance_m(lon, lat, end_lonlat)
-        start_candidates = np.flatnonzero(corridor & (start_distance <= endpoint_tolerance_m))
-        end_candidates = np.flatnonzero(corridor & (end_distance <= endpoint_tolerance_m))
+        start_candidates = np.flatnonzero(start_distance <= endpoint_tolerance_m)
+        end_candidates = np.flatnonzero(end_distance <= endpoint_tolerance_m)
+        visit_mask = corridor.copy()
+        visit_mask[start_candidates] = True
+        visit_mask[end_candidates] = True
+
+        # A corridor visit is a run of adjacent observed positions that are
+        # either inside the finite corridor or within the explicit 30 m endpoint
+        # tolerance. Missing solution epochs up to 35 seconds keep one visit
+        # together; any observed point outside that spatial mask or a larger
+        # time gap starts a new visit. Endpoints are never paired across visits.
+        visits: list[np.ndarray] = []
+        current_visit: list[int] = []
+        previous_pos = None
+        for raw_pos in np.flatnonzero(visit_mask):
+            pos = int(raw_pos)
+            time_gap_s = (
+                (pd.Timestamp(window.index[pos]) - pd.Timestamp(window.index[previous_pos])).total_seconds()
+                if previous_pos is not None
+                else 0.0
+            )
+            if previous_pos is None or (
+                pos == previous_pos + 1 and time_gap_s <= maximum_visit_gap_s
+            ):
+                current_visit.append(pos)
+            else:
+                visits.append(np.asarray(current_visit, dtype=int))
+                current_visit = [pos]
+            previous_pos = pos
+        if current_visit:
+            visits.append(np.asarray(current_visit, dtype=int))
 
         candidate_pairs = []
-        for start_pos in start_candidates:
-            for end_pos in end_candidates:
-                if start_pos == end_pos:
-                    continue
-                duration_s = abs(
-                    (pd.Timestamp(window.index[end_pos]) - pd.Timestamp(window.index[start_pos])).total_seconds()
-                )
-                if duration_s > maximum_passage_duration_s:
-                    continue
-                candidate_pairs.append(
-                    (
-                        float(start_distance[start_pos] + end_distance[end_pos]),
-                        duration_s,
-                        min(pd.Timestamp(window.index[start_pos]), pd.Timestamp(window.index[end_pos])),
-                        int(start_pos),
-                        int(end_pos),
+        for visit in visits:
+            visit_start_candidates = np.intersect1d(start_candidates, visit, assume_unique=True)
+            visit_end_candidates = np.intersect1d(end_candidates, visit, assume_unique=True)
+            for start_pos in visit_start_candidates:
+                for end_pos in visit_end_candidates:
+                    if start_pos == end_pos:
+                        continue
+                    duration_s = abs(
+                        (
+                            pd.Timestamp(window.index[end_pos])
+                            - pd.Timestamp(window.index[start_pos])
+                        ).total_seconds()
                     )
-                )
+                    if duration_s > maximum_passage_duration_s:
+                        continue
+                    candidate_pairs.append(
+                        (
+                            float(start_distance[start_pos] + end_distance[end_pos]),
+                            duration_s,
+                            min(
+                                pd.Timestamp(window.index[start_pos]),
+                                pd.Timestamp(window.index[end_pos]),
+                            ),
+                            int(start_pos),
+                            int(end_pos),
+                        )
+                    )
         complete = bool(candidate_pairs)
         if complete:
             _, _, _, start_pos, end_pos = min(candidate_pairs)
@@ -335,20 +375,27 @@ def find_coordinate_segment_passes(
                 )[0]
             )
             minimum_progress_m = segment_length_m * minimum_partial_progress_fraction
-            for near_pos in start_candidates:
-                later = np.flatnonzero(np.arange(len(window)) > near_pos)
-                if len(later):
-                    target_pos = int(later[np.argmin(end_distance[later])])
-                    progress_m = float(end_distance[near_pos] - end_distance[target_pos])
-                    if corridor[target_pos] and progress_m >= minimum_progress_m:
-                        partial_pairs.append((float(start_distance[near_pos]), near_pos, target_pos))
-            for near_pos in end_candidates:
-                later = np.flatnonzero(np.arange(len(window)) > near_pos)
-                if len(later):
-                    target_pos = int(later[np.argmin(start_distance[later])])
-                    progress_m = float(start_distance[near_pos] - start_distance[target_pos])
-                    if corridor[target_pos] and progress_m >= minimum_progress_m:
-                        partial_pairs.append((float(end_distance[near_pos]), near_pos, target_pos))
+            for visit in visits:
+                visit_start_candidates = np.intersect1d(start_candidates, visit, assume_unique=True)
+                visit_end_candidates = np.intersect1d(end_candidates, visit, assume_unique=True)
+                for near_pos in visit_start_candidates:
+                    later = visit[visit > near_pos]
+                    if len(later):
+                        target_pos = int(later[np.argmin(end_distance[later])])
+                        progress_m = float(end_distance[near_pos] - end_distance[target_pos])
+                        if progress_m >= minimum_progress_m:
+                            partial_pairs.append(
+                                (float(start_distance[near_pos]), near_pos, target_pos)
+                            )
+                for near_pos in visit_end_candidates:
+                    later = visit[visit > near_pos]
+                    if len(later):
+                        target_pos = int(later[np.argmin(start_distance[later])])
+                        progress_m = float(start_distance[near_pos] - start_distance[target_pos])
+                        if progress_m >= minimum_progress_m:
+                            partial_pairs.append(
+                                (float(end_distance[near_pos]), near_pos, target_pos)
+                            )
             if not partial_pairs:
                 continue
             _, first_endpoint_pos, progressed_pos = min(partial_pairs)

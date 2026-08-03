@@ -337,6 +337,38 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertIn("环形道_遮挡候选坐标段_三车每圈通过诊断.csv", self.source)
         self.assertIn("ANOMALY_REPORT_DIR", self.source)
 
+    def test_all_vehicle_lap_mileage_uses_main_formal_start_station_as_common_zero(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        index = pd.date_range(report.START, periods=2, freq="s")
+        trajectories = {
+            "主站": pd.DataFrame({"lon": [1.0, 1.1], "lat": [0.0, 0.0]}, index=index),
+            "从站1": pd.DataFrame({"lon": [2.0, 2.1], "lat": [0.0, 0.0]}, index=index),
+            "从站2": pd.DataFrame({"lon": [3.0, 3.1], "lat": [0.0, 0.0]}, index=index),
+        }
+        stations = {
+            1.0: [10.0, 11.0],
+            2.0: [30.0, 31.0],
+            3.0: [95.0, 96.0],
+        }
+
+        def fake_project(_loop, lon, lat):
+            values = stations[float(lon[0])]
+            return pd.Series(values).to_numpy(), None, lon, lat
+
+        with patch.object(report, "project_to_loop", side_effect=fake_project):
+            common_zero = report.main_formal_start_station(trajectories, {"length": 100.0})
+            rows = {
+                vehicle: report.compute_lap_rows(
+                    vehicle, trajectory, {"length": 100.0}, common_zero
+                )
+                for vehicle, trajectory in trajectories.items()
+            }
+
+        self.assertEqual(common_zero, 10.0)
+        self.assertEqual(rows["主站"][0]["累计里程_m"], 0.0)
+        self.assertEqual(rows["从站1"][0]["累计里程_m"], 20.0)
+        self.assertEqual(rows["从站2"][0]["累计里程_m"], -15.0)
+
 
 if __name__ == "__main__":
     unittest.main()

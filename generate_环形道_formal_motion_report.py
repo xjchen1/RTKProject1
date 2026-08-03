@@ -624,8 +624,13 @@ def load_doppler_speed_frames() -> dict[str, pd.DataFrame]:
     return frames
 
 
-def _lap_windows_for_trajectory(vehicle: str, trajectory: pd.DataFrame, loop):
-    lap_records = compute_lap_rows(vehicle, trajectory, loop)
+def _lap_windows_for_trajectory(
+    vehicle: str,
+    trajectory: pd.DataFrame,
+    loop,
+    common_zero_station: float,
+):
+    lap_records = compute_lap_rows(vehicle, trajectory, loop, common_zero_station)
     starts = [pd.Timestamp(record["开始时间"]) for record in lap_records]
     windows = []
     for index, record in enumerate(lap_records):
@@ -732,9 +737,15 @@ def build_coordinate_passage_outputs(
 ) -> pd.DataFrame:
     """Find each vehicle/lap passage by coordinates and persist enriched diagnostics."""
     start_lonlat, end_lonlat = load_occlusion_coordinate_segment()
+    common_zero_station = main_formal_start_station(trajectories, loop)
     per_vehicle = []
     for vehicle in ["主站", "从站1", "从站2"]:
-        lap_windows = _lap_windows_for_trajectory(vehicle, trajectories[vehicle], loop)
+        lap_windows = _lap_windows_for_trajectory(
+            vehicle,
+            trajectories[vehicle],
+            loop,
+            common_zero_station,
+        )
         per_vehicle.append(
             find_coordinate_segment_passes(
                 vehicle,
@@ -816,6 +827,7 @@ def build_speed_and_lap_outputs(loop, reference_track_pieces, trajectories, inte
     lap_rows = []
     raw_summary_rows = []
     projected_summary_rows = []
+    common_zero_station = main_formal_start_station(trajectories, loop)
 
     for vehicle, trajectory in trajectories.items():
         raw_speed = compute_speed_series(trajectory, loop["projection"], "speed")
@@ -829,7 +841,7 @@ def build_speed_and_lap_outputs(loop, reference_track_pieces, trajectories, inte
         write_csv(MAP_VALIDATION_DIR / f"{vehicle}_电子地图投影后速度时间序列.csv", projected_speed)
         projected_summary_rows.append(speed_summary_row(vehicle, projected_speed["projected_speed_kmh"], "投影后速度"))
 
-        lap_rows.extend(compute_lap_rows(vehicle, trajectory, loop))
+        lap_rows.extend(compute_lap_rows(vehicle, trajectory, loop, common_zero_station))
 
     raw_summary = pd.DataFrame(raw_summary_rows)
     projected_summary = pd.DataFrame(projected_summary_rows)
@@ -999,7 +1011,20 @@ def first_sustained_speed_crossing(speed, threshold_kmh, search_start):
     return search.index[-1]
 
 
-def compute_lap_rows(vehicle, trajectory, loop):
+def main_formal_start_station(trajectories, loop) -> float:
+    """Return the loop station of the main vehicle at the formal-motion start."""
+    main_formal = trajectories["主站"].loc[pd.Timestamp(START) :]
+    if main_formal.empty:
+        raise ValueError("主站轨迹不包含正式运动起点或之后的历元")
+    station, _, _, _ = project_to_loop(
+        loop,
+        main_formal["lon"].iloc[:1].to_numpy(),
+        main_formal["lat"].iloc[:1].to_numpy(),
+    )
+    return float(station[0])
+
+
+def compute_lap_rows(vehicle, trajectory, loop, common_zero_station):
     """Return lap start times after the formal start epoch.
 
     `project_to_loop()` returns station coordinates on the closed main loop.
@@ -1012,15 +1037,19 @@ def compute_lap_rows(vehicle, trajectory, loop):
         formal_trajectory["lon"].to_numpy(),
         formal_trajectory["lat"].to_numpy(),
     )
-    continuous_mileage_m = unwrap_station_from_common_zero(loop_station_m, loop_station_m[0], loop["length"])
+    continuous_mileage_m = unwrap_station_from_common_zero(
+        loop_station_m,
+        common_zero_station,
+        loop["length"],
+    )
     rows = [
         {
             "对象": vehicle,
             "圈次": 1,
             "开始时间": formal_trajectory.index[0].strftime("%Y-%m-%d %H:%M:%S"),
-            "累计里程_m": 0.0,
+            "累计里程_m": float(continuous_mileage_m[0]),
             "闭合主环线长度_m": float(loop["length"]),
-            "说明": "共同静止准备段结束后的正式起跑时刻，定义为沿线相对位置零点",
+            "说明": "正式运动起点；累计里程公共零点由主站正式起点的空间位置定义",
         }
     ]
     for lap in [2, 3]:
