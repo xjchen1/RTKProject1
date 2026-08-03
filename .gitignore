@@ -16,6 +16,9 @@ dist/
 .venv/
 venv/
 
+# Isolated Superpowers worktrees
+.worktrees/
+
 # IDE
 .idea/
 .vscode/
