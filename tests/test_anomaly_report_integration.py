@@ -1,6 +1,8 @@
-import importlib
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import importlib
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import call, patch
@@ -9,6 +11,23 @@ import matplotlib.image as mpimg
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+
+
+def snapshot_delivery_tree(*roots):
+    snapshot = {}
+    for root in roots:
+        root = Path(root)
+        if not root.exists():
+            continue
+        files = sorted(candidate for candidate in root.rglob("*") if candidate.is_file())
+        for path in files:
+            stat = path.stat()
+            snapshot[str(path.resolve())] = (
+                stat.st_size,
+                stat.st_mtime_ns,
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+            )
+    return snapshot
 
 
 class AnomalyReportIntegrationTests(unittest.TestCase):
@@ -193,10 +212,35 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         report = importlib.import_module("generate_环形道_formal_motion_report")
         if not report.BASE_SINGLE_POS.exists():
             self.skipTest("project report source data is unavailable")
+        delivery_roots = (
+            report.REPORT_ROOT,
+            report.FORMAL_FIG_DIR,
+            report.MAP_VALIDATION_FIG_DIR,
+        )
+        delivery_before = snapshot_delivery_tree(*delivery_roots)
         with tempfile.TemporaryDirectory() as temp_dir:
-            report_md = Path(temp_dir) / "report.md"
-            report_docx = Path(temp_dir) / "report.docx"
+            output_root = Path(temp_dir)
+            report_root = output_root / "reports"
+            anomaly_dir = report_root / "anomaly_analysis"
+            formal_map_dir = report_root / "formal_motion_map_validation"
+            formal_baseline_dir = report_root / "formal_motion_baseline_validation"
+            map_validation_dir = report_root / "map_validation"
+            formal_fig_dir = output_root / "figures" / "formal_motion_baseline_validation"
+            map_validation_fig_dir = output_root / "figures" / "map_validation"
+            report_md = report_root / "report.md"
+            report_docx = report_root / "report.docx"
+            map_validation_dir.mkdir(parents=True)
+            for vehicle in ("主站", "从站1", "从站2"):
+                source = report.MAP_VALIDATION_DIR / f"{vehicle}_GNSS_Doppler速度时间序列.csv"
+                shutil.copy2(source, map_validation_dir / source.name)
             with (
+                patch.object(report, "REPORT_ROOT", report_root),
+                patch.object(report, "ANOMALY_REPORT_DIR", anomaly_dir),
+                patch.object(report, "FORMAL_MAP_DIR", formal_map_dir),
+                patch.object(report, "FORMAL_BASELINE_DIR", formal_baseline_dir),
+                patch.object(report, "FORMAL_FIG_DIR", formal_fig_dir),
+                patch.object(report, "MAP_VALIDATION_DIR", map_validation_dir),
+                patch.object(report, "MAP_VALIDATION_FIG_DIR", map_validation_fig_dir),
                 patch.object(report, "REPORT_MD", report_md),
                 patch.object(report, "REPORT_DOCX", report_docx),
                 patch.object(report, "markdown_to_docx"),
@@ -206,12 +250,13 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
                 self.assertEqual(report.main(), 0)
             validate_artifacts.assert_called_once_with(report_md, report_docx)
             markdown = report_md.read_text(encoding="utf-8")
+            detail = pd.read_csv(anomaly_dir / "环形道_正式运动段_全部异常段明细.csv")
+            summary = pd.read_csv(anomaly_dir / "环形道_正式运动段_异常段汇总.csv")
+            passage_stats = pd.read_csv(
+                anomaly_dir / "环形道_遮挡候选坐标段_重复验证统计.csv"
+            ).set_index("统计口径")
 
-        detail = pd.read_csv(report.ANOMALY_REPORT_DIR / "环形道_正式运动段_全部异常段明细.csv")
-        summary = pd.read_csv(report.ANOMALY_REPORT_DIR / "环形道_正式运动段_异常段汇总.csv")
-        passage_stats = pd.read_csv(
-            report.ANOMALY_REPORT_DIR / "环形道_遮挡候选坐标段_重复验证统计.csv"
-        ).set_index("统计口径")
+        self.assertEqual(snapshot_delivery_tree(*delivery_roots), delivery_before)
         headings = [line for line in markdown.splitlines() if line.startswith("#")]
         self.assertEqual(
             headings,

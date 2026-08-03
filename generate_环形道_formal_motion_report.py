@@ -15,6 +15,8 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor
+from hashlib import sha256
+from io import BytesIO
 from itertools import repeat
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
@@ -26,6 +28,7 @@ import numpy as np
 import pandas as pd
 from docx import Document
 from docx.shared import Inches
+from PIL import Image, UnidentifiedImageError
 
 
 ROOT = Path(__file__).resolve().parent
@@ -2633,6 +2636,45 @@ def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
     document.save(docx_path)
 
 
+def _markdown_image_paths(markdown: str, base_dir: Path) -> list[Path]:
+    paths = []
+    for line_number, line in enumerate(markdown.splitlines(), start=1):
+        stripped = line.strip()
+        if not (stripped.startswith("![") and "](" in stripped and stripped.endswith(")")):
+            continue
+        image_reference = stripped.split("](", 1)[1][:-1]
+        image_path = (base_dir / image_reference).resolve()
+        if not image_path.is_file():
+            raise ValueError(
+                f"Markdown第{line_number}行图片不存在: {image_reference!r}, "
+                f"解析路径={str(image_path)!r}"
+            )
+        paths.append(image_path)
+    return paths
+
+
+def _validated_figure_hash(blob: bytes, *, label: str) -> str:
+    try:
+        with Image.open(BytesIO(blob)) as image:
+            image.load()
+            width, height = image.size
+            if width < 640 or height < 360:
+                raise ValueError(
+                    f"{label}像素尺寸过小: {width}x{height}, 要求至少640x360"
+                )
+            if "A" in image.getbands():
+                visible_image = Image.new("RGBA", image.size, "white")
+                visible_image.alpha_composite(image.convert("RGBA"))
+            else:
+                visible_image = image.convert("RGB")
+            extrema = visible_image.convert("L").getextrema()
+            if extrema is None or extrema[1] - extrema[0] < 8:
+                raise ValueError(f"{label}是空白或近似空白占位图")
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError(f"{label}无法解码为有效图片") from exc
+    return sha256(blob).hexdigest()
+
+
 def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dict:
     """Fail fast when the final report silently loses required content or media."""
     markdown = markdown_path.read_text(encoding="utf-8")
@@ -2706,20 +2748,43 @@ def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dic
             f"DOCX结构数量错误: 表格={len(document.tables)}, 图片={len(document.inline_shapes)}"
         )
 
+    source_paths = _markdown_image_paths(markdown, markdown_path.parent)
+    if len(source_paths) != len(document.inline_shapes):
+        raise ValueError(
+            f"Markdown与DOCX图片顺序长度不一致: "
+            f"源图={len(source_paths)}, 嵌入图={len(document.inline_shapes)}"
+        )
+    source_hashes = [
+        _validated_figure_hash(path.read_bytes(), label=f"源图{position} {path.name!r}")
+        for position, path in enumerate(source_paths, start=1)
+    ]
+    if len(set(source_hashes)) != len(source_hashes):
+        raise ValueError("Markdown的18张源图存在重复内容")
+
     resolved_image_relationships = 0
-    for shape in document.inline_shapes:
+    for position, (shape, source_hash) in enumerate(
+        zip(document.inline_shapes, source_hashes), start=1
+    ):
         relationship_id = shape._inline.graphic.graphicData.pic.blipFill.blip.embed
         if not relationship_id or relationship_id not in document.part.related_parts:
             raise ValueError("DOCX图片引用缺少关系")
         related_part = document.part.related_parts[relationship_id]
-        if not getattr(related_part, "blob", b""):
+        embedded_blob = getattr(related_part, "blob", b"")
+        if not embedded_blob:
             raise ValueError(f"DOCX图片关系 {relationship_id} 指向空内容")
+        embedded_hash = _validated_figure_hash(
+            embedded_blob,
+            label=f"DOCX嵌入图{position} ({relationship_id})",
+        )
+        if embedded_hash != source_hash:
+            raise ValueError(f"第{position}张源图与DOCX嵌入图内容不一致")
         resolved_image_relationships += 1
 
     return {
         "表格数": len(document.tables),
         "图片数": len(document.inline_shapes),
         "图片关系数": resolved_image_relationships,
+        "唯一源图数": len(set(source_hashes)),
         "DOCX包完整": True,
     }
 
