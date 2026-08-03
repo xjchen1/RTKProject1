@@ -1254,7 +1254,6 @@ def plot_analysis_scope(loop, trajectories, intervals_by_vehicle) -> None:
     axes[0].axvspan(prep_start, prep_end, color="#808080", alpha=0.20, label="共同静止准备段")
     axes[0].axvspan(formal_start, formal_end, color="#4c78a8", alpha=0.10, label="正式分析时段")
     axes[0].axvline(formal_start, color="black", lw=1.2, label="沿线相对位置零点时刻")
-    add_persistent_highlights(axes[0], intervals_by_vehicle)
     axes[0].set_title("实验时段划分：准备段、正式分析时段与零点时刻")
     axes[0].set_ylabel("Speed (km/h)")
     axes[0].grid(True, alpha=0.25)
@@ -1495,7 +1494,6 @@ def decorate_speed_axes(axes, speed_stage_summary, intervals_by_vehicle):
     start = pd.Timestamp(START)
     for ax in axes:
         ax.axvspan(prep_start, prep_end, color="#808080", alpha=0.16, label="共同静止准备段")
-        add_persistent_highlights(ax, intervals_by_vehicle)
         ax.axvline(start, color="black", lw=1.1)
         ax.grid(True, alpha=0.25)
     for _, row in speed_stage_summary.iloc[1:].iterrows():

@@ -41,6 +41,50 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertEqual(highlights[0][0:2], intervals_by_vehicle["主站"][0])
         self.assertEqual(highlights[0][3], "主站持续异常段")
 
+    def test_pure_speed_axes_do_not_render_persistent_anomaly_bands(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        intervals = {
+            "主站": [(pd.Timestamp("2026-04-16 07:20:00"), pd.Timestamp("2026-04-16 07:20:11"))],
+            "从站1": [],
+            "从站2": [],
+        }
+        speed_stages = pd.DataFrame(
+            [
+                {"开始时间": report.START, "目标速度_kmh": 30},
+                {"开始时间": "2026-04-16 07:26:17", "目标速度_kmh": 50},
+            ]
+        )
+        fig, axes = plt.subplots(2, 1)
+        try:
+            report.decorate_speed_axes(axes, speed_stages, intervals)
+            for ax in axes:
+                labels = ax.get_legend_handles_labels()[1]
+                self.assertEqual(len(ax.patches), 1)
+                self.assertFalse(any("异常" in label or "核查" in label for label in labels))
+        finally:
+            plt.close(fig)
+
+    def test_diagnostic_plot_functions_keep_persistent_anomaly_bands(self):
+        source = self.source
+        diagnostic_functions = [
+            "plot_cumulative_mileage_diff_time",
+            "plot_formal_baseline_length",
+            "plot_formal_baseline_length_speed",
+            "plot_formal_baseline_en_residuals",
+        ]
+        for name in diagnostic_functions:
+            start = source.index(f"def {name}(")
+            next_function = source.find("\ndef ", start + 1)
+            function_source = source[start : next_function if next_function >= 0 else len(source)]
+            self.assertIn("add_persistent_highlights(", function_source, name)
+
+    def test_analysis_scope_speed_panel_does_not_add_persistent_anomaly_bands(self):
+        source = self.source
+        start = source.index("def plot_analysis_scope(")
+        next_function = source.index("\ndef ", start + 1)
+
+        self.assertNotIn("add_persistent_highlights(", source[start:next_function])
+
     def test_build_anomaly_outputs_detects_filters_and_writes_all_vehicles(self):
         report = importlib.import_module("generate_环形道_formal_motion_report")
         self.assertTrue(hasattr(report, "build_anomaly_outputs"))

@@ -86,8 +86,6 @@ def add_time_marks(ax) -> None:
     ax.axvspan(prep_start, prep_end, color="#808080", alpha=0.18, label="共同静止准备段")
     ax.axvspan(formal_start, formal_end, color="#4c78a8", alpha=0.08, label="正式分析时段")
     ax.axvline(formal_start, color="black", lw=1.15, label="正式起点/里程零点时刻")
-    for start, end, color, label in report.focus_highlight_intervals(["主站", "从站2"]):
-        ax.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.09, label=label)
     for when, label in [("2026-04-16 07:26:17", "50 km/h阶段开始"), ("2026-04-16 07:37:51", "80 km/h阶段开始")]:
         timestamp = pd.Timestamp(when)
         ax.axvline(timestamp, color="#606060", lw=0.85, ls="--", alpha=0.75)

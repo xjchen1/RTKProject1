@@ -316,20 +316,6 @@ def write_speed_outputs(doppler_by_vehicle: dict[str, pd.DataFrame]) -> pd.DataF
     return summary
 
 
-def add_focus_highlights(ax) -> None:
-    intervals = [
-        ("2026-04-16 07:31:58", "2026-04-16 07:32:48", "#d62728", "主站重点核查段"),
-        ("2026-04-16 07:31:54", "2026-04-16 07:32:15", "#ff7f0e", "从站2重点核查段"),
-        ("2026-04-16 07:32:21", "2026-04-16 07:32:48", "#ff7f0e", "从站2重点核查段"),
-        ("2026-04-16 07:44:37", "2026-04-16 07:44:55", "#ff7f0e", "从站2重点核查段"),
-    ]
-    seen = set()
-    for start, end, color, label in intervals:
-        label_to_use = label if label not in seen else None
-        ax.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.10, label=label_to_use)
-        seen.add(label)
-
-
 def add_speed_stage_boundaries(ax) -> None:
     boundaries = [
         ("2026-04-16 07:26:17", "50 km/h阶段开始"),
@@ -354,7 +340,6 @@ def plot_comparison() -> Path:
         ax.plot(df["time"], df["position_speed_kmh_5epoch_median"], color="#3182bd", lw=1.2, label="位置差分速度-5点滑动中值")
         ax.plot(df["time"], df["doppler_speed_kmh"], color="#fdae6b", lw=0.8, alpha=0.75, label="GPS L1 Doppler速度")
         ax.plot(df["time"], df["doppler_speed_kmh_5epoch_median"], color="#e6550d", lw=1.2, label="Doppler速度-5点滑动中值")
-        add_focus_highlights(ax)
         ax.set_title(f"{vehicle} 速度对比")
         ax.set_ylabel("Speed (km/h)")
         ax.grid(True, alpha=0.25)

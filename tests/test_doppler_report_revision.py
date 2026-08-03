@@ -1,8 +1,12 @@
 import unittest
 from pathlib import Path
+import tempfile
+from unittest.mock import patch
 
+import matplotlib.pyplot as plt
 import pandas as pd
 
+import compute_环形道_doppler_velocity as doppler
 import generate_环形道_formal_motion_report as formal_report
 import update_环形道_speed_metric_figures as speed_figures
 
@@ -50,6 +54,47 @@ class DopplerReportRevisionTests(unittest.TestCase):
             '"![正式运动段基线长度与Doppler速度随时间变化](环形道_正式运动段基线长度与Doppler速度随时间变化.png)"',
             source,
         )
+
+    def test_scope_speed_marks_have_no_anomaly_band_or_legend(self):
+        fig, ax = plt.subplots()
+        try:
+            speed_figures.add_time_marks(ax)
+            labels = ax.get_legend_handles_labels()[1]
+
+            self.assertEqual(len(ax.patches), 2)
+            self.assertFalse(any("异常" in label or "核查" in label for label in labels))
+        finally:
+            plt.close(fig)
+
+    def test_doppler_comparison_has_no_anomaly_band_or_legend(self):
+        index = pd.date_range("2026-04-16 07:11:31", periods=5, freq="s")
+        frame = pd.DataFrame(
+            {
+                "time": index,
+                "speed_kmh": [30.0, 31.0, 32.0, 33.0, 34.0],
+                "position_speed_kmh_5epoch_median": [30.0, 31.0, 32.0, 33.0, 34.0],
+                "doppler_speed_kmh": [29.0, 30.0, 31.0, 32.0, 33.0],
+                "doppler_speed_kmh_5epoch_median": [29.0, 30.0, 31.0, 32.0, 33.0],
+            }
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_dir = Path(temp_dir)
+            for vehicle in ["主站", "从站1", "从站2"]:
+                frame.to_csv(output_dir / f"{vehicle}_GNSS_Doppler速度与位置差分速度对比.csv", index=False)
+            with (
+                patch.object(doppler, "REPORT_DIR", output_dir),
+                patch.object(doppler, "FIG_DIR", output_dir),
+                patch.object(doppler.plt, "close"),
+            ):
+                doppler.plot_comparison()
+                figure = doppler.plt.gcf()
+        try:
+            for ax in figure.axes:
+                labels = ax.get_legend_handles_labels()[1]
+                self.assertEqual(len(ax.patches), 0)
+                self.assertFalse(any("异常" in label or "核查" in label for label in labels))
+        finally:
+            plt.close(figure)
 
 
 if __name__ == "__main__":
