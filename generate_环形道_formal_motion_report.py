@@ -11,6 +11,7 @@
 """
 
 import math
+import re
 import sys
 import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor
@@ -214,16 +215,16 @@ def main() -> int:
         for vehicle, trajectory in formal_trajectories.items()
     }
 
-    focus_exclusion_summary, exclusion_detail, filtered_matched_by_vehicle, intervals_by_vehicle = build_anomaly_outputs(
+    anomaly_sensitivity_summary, anomaly_detail, filtered_matched_by_vehicle, intervals_by_vehicle = build_anomaly_outputs(
         matched_by_vehicle,
         fixed_centerline_pieces,
     )
     continuity_solutions = load_continuity_solution_frames()
     continuity_diagnosis, rinex_summaries = build_rinex_continuity_outputs(
-        exclusion_detail,
+        anomaly_detail,
         continuity_solutions,
     )
-    plot_anomaly_distance_series(matched_by_vehicle, exclusion_detail)
+    plot_anomaly_distance_series(matched_by_vehicle, anomaly_detail)
     plot_anomaly_spatial_distribution(fixed_centerline_pieces, matched_by_vehicle)
     plot_continuity_diagnosis(continuity_diagnosis)
     coordinate_passages = build_coordinate_passage_outputs(
@@ -232,7 +233,7 @@ def main() -> int:
         rinex_summaries,
         continuity_solutions,
         matched_by_vehicle,
-        exclusion_detail,
+        anomaly_detail,
     )
     speed_summary, projected_speed_summary, speed_stage_summary = build_speed_and_lap_outputs(
         main_loop,
@@ -268,8 +269,8 @@ def main() -> int:
     plot_formal_baseline_en_residuals(baseline_validations, intervals_by_vehicle)
     report = build_report(
         map_summary,
-        focus_exclusion_summary,
-        exclusion_detail,
+        anomaly_sensitivity_summary,
+        anomaly_detail,
         continuity_diagnosis,
         coordinate_passages,
         baseline_summary,
@@ -718,7 +719,7 @@ def build_anomaly_outputs(matched_by_vehicle, reference_track_pieces):
         index=False,
         encoding="utf-8-sig",
     )
-    plot_focus_exclusion_improvement(summary)
+    plot_anomaly_sensitivity_improvement(summary)
     return summary, detail, filtered_by_vehicle, intervals_by_vehicle
 
 
@@ -1061,11 +1062,22 @@ def identify_kml_source_pass(passages: pd.DataFrame) -> tuple[str, int]:
 
 def coordinate_recurrence_summary(passages: pd.DataFrame) -> pd.DataFrame:
     """Summarize all passages and the independent replication subset separately."""
+    if passages.empty:
+        return pd.DataFrame(
+            [
+                {"统计口径": scope, "样本数": 0, "定位解中断数": 0, "异常段重叠数": 0, "完整通过数": 0, "末端截断数": 0}
+                for scope in ("全部坐标段通过", "独立重复验证")
+            ]
+        )
+    require_frame_columns(passages, "coordinate_recurrence_summary")
+    parsed = passages.copy()
+    for column in ("是否定位解中断", "是否异常段重叠", "是否完整通过坐标段"):
+        parsed[column] = strict_boolean_series(parsed[column], "coordinate_recurrence_summary", column)
     scopes = [
-        ("全部坐标段通过", passages),
+        ("全部坐标段通过", parsed),
         (
             "独立重复验证",
-            passages[passages["样本性质/验证角色"] == REPLICATION_ROLE],
+            parsed[parsed["样本性质/验证角色"] == REPLICATION_ROLE],
         ),
     ]
     rows = []
@@ -1074,10 +1086,10 @@ def coordinate_recurrence_summary(passages: pd.DataFrame) -> pd.DataFrame:
             {
                 "统计口径": scope,
                 "样本数": int(len(frame)),
-                "定位解中断数": int(frame["是否定位解中断"].astype(bool).sum()),
-                "异常段重叠数": int(frame["是否异常段重叠"].astype(bool).sum()),
-                "完整通过数": int(frame["是否完整通过坐标段"].astype(bool).sum()),
-                "末端截断数": int((~frame["是否完整通过坐标段"].astype(bool)).sum()),
+                "定位解中断数": int(frame["是否定位解中断"].sum()),
+                "异常段重叠数": int(frame["是否异常段重叠"].sum()),
+                "完整通过数": int(frame["是否完整通过坐标段"].sum()),
+                "末端截断数": int((~frame["是否完整通过坐标段"]).sum()),
             }
         )
     return pd.DataFrame(rows)
@@ -1151,7 +1163,7 @@ def persistent_interval_text(vehicle: str, intervals_by_vehicle) -> str:
     )
 
 
-def plot_focus_exclusion_improvement(summary: pd.DataFrame) -> None:
+def plot_anomaly_sensitivity_improvement(summary: pd.DataFrame) -> None:
     """Plot before/after map-matching metrics and explicit improvement amounts."""
     figure_dir = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_map_validation"
     figure_dir.mkdir(parents=True, exist_ok=True)
@@ -1517,7 +1529,7 @@ def build_formal_baseline_outputs(matched, baselines, intervals_by_vehicle):
 
 
 def build_filtered_baseline_outputs(filtered_matched, baselines, intervals_by_vehicle):
-    """Write baseline validation outputs after map-quality exclusion."""
+    """Write baseline validation outputs after anomaly filtering."""
     summary_rows = []
     validation_by_rover = {}
     for rover in ["从站1", "从站2"]:
@@ -1876,13 +1888,132 @@ def f2(value) -> str:
 
 
 def table(headers, rows) -> str:
-    lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join(["---"] * len(headers)) + " |"]
-    lines.extend("| " + " | ".join(row) + " |" for row in rows)
+    expected = len(headers)
+    if expected == 0:
+        raise ValueError("table: 表头不得为空")
+    lines = [
+        "| " + " | ".join(escape_markdown_table_cell(cell) for cell in headers) + " |",
+        "| " + " | ".join(["---"] * expected) + " |",
+    ]
+    for row_number, row in enumerate(rows, start=1):
+        if len(row) != expected:
+            raise ValueError(f"table: 数据行{row_number}期望{expected}列，实际{len(row)}列")
+        lines.append("| " + " | ".join(escape_markdown_table_cell(cell) for cell in row) + " |")
     return "\n".join(lines)
+
+
+def escape_markdown_table_cell(value) -> str:
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "<br>")
+
+
+def parse_markdown_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if not (stripped.startswith("|") and stripped.endswith("|")):
+        raise ValueError(f"Markdown表格行格式无效: {line!r}")
+    content = stripped[1:-1]
+    cells = []
+    current = []
+    index = 0
+    while index < len(content):
+        char = content[index]
+        if char == "\\" and index + 1 < len(content) and content[index + 1] in {"\\", "|"}:
+            current.append(content[index + 1])
+            index += 2
+            continue
+        if char == "|":
+            cells.append("".join(current).strip().replace("<br>", "\n"))
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    cells.append("".join(current).strip().replace("<br>", "\n"))
+    return cells
+
+
+REPORT_FRAME_CONTRACTS = {
+    "anomaly_summary_rows": (
+        "对象",
+        "短时异常段数",
+        "持续异常段数",
+        "异常区段历元数",
+        "最大垂直股道距离_m",
+    ),
+    "continuity_conclusion_text": (
+        "RINEX_中断次数",
+        "RINEX_缺失历元数",
+        "定位解_中断次数",
+        "定位解_缺失历元数",
+    ),
+    "coordinate_passage_conclusion_text": (
+        "样本性质/验证角色",
+        "是否定位解中断",
+        "是否异常段重叠",
+        "是否完整通过坐标段",
+    ),
+    "coordinate_recurrence_summary": (
+        "样本性质/验证角色",
+        "是否定位解中断",
+        "是否异常段重叠",
+        "是否完整通过坐标段",
+    ),
+    "coordinate_passage_rows": (
+        "对象",
+        "圈次",
+        "进入时间",
+        "离开时间",
+        "是否定位解中断",
+        "RINEX完整率_pct",
+        "最大d_perp_m",
+        "是否异常段重叠",
+        "是否完整通过坐标段",
+        "样本性质/验证角色",
+    ),
+}
+
+
+def require_frame_columns(frame: pd.DataFrame, helper: str, required=None) -> None:
+    """Validate a report helper's named DataFrame contract."""
+    expected = tuple(required if required is not None else REPORT_FRAME_CONTRACTS[helper])
+    missing = [column for column in expected if column not in frame.columns]
+    if missing:
+        raise ValueError(f"{helper}: DataFrame 缺少列 {missing!r}；现有列 {frame.columns.tolist()!r}")
+
+
+def strict_boolean_series(values: pd.Series, helper: str, column: str) -> pd.Series:
+    """Parse only explicit boolean representations and reject ambiguous values."""
+    parsed = []
+    true_strings = {"true", "1", "是"}
+    false_strings = {"false", "0", "否"}
+    for index, value in values.items():
+        result = None
+        if isinstance(value, (bool, np.bool_)):
+            result = bool(value)
+        elif isinstance(value, (int, float, np.integer, np.floating)) and not pd.isna(value):
+            if value == 1:
+                result = True
+            elif value == 0:
+                result = False
+        elif isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in true_strings:
+                result = True
+            elif normalized in false_strings:
+                result = False
+        if result is None:
+            raise ValueError(
+                f"{helper}: 列 {column!r} 行 {index!r} 的布尔值无效，原值={value!r}；"
+                "仅接受 bool、0/1、true/false/1/0/是/否"
+            )
+        parsed.append(result)
+    return pd.Series(parsed, index=values.index, dtype=bool, name=values.name)
 
 
 def anomaly_summary_rows(anomaly_summary: pd.DataFrame) -> list[list[str]]:
     """Format the per-vehicle anomaly totals computed for this report run."""
+    if anomaly_summary.empty:
+        return []
+    require_frame_columns(anomaly_summary, "anomaly_summary_rows")
     rows = []
     for vehicle in ["主站", "从站1", "从站2"]:
         row = anomaly_summary[anomaly_summary["对象"] == vehicle].iloc[0]
@@ -1916,6 +2047,9 @@ def _interruption_mask(frame: pd.DataFrame, prefix: str) -> pd.Series:
 
 def continuity_conclusion_text(rinex_diagnosis: pd.DataFrame) -> str:
     """Summarize continuity diagnostics without creating anomaly categories."""
+    if rinex_diagnosis.empty:
+        return "无记录，无法评价 RINEX 原始观测与定位解连续性。"
+    require_frame_columns(rinex_diagnosis, "continuity_conclusion_text")
     total = int(len(rinex_diagnosis))
     rinex_broken = int(_interruption_mask(rinex_diagnosis, "RINEX").sum()) if total else 0
     solution_broken = int(_interruption_mask(rinex_diagnosis, "定位解").sum()) if total else 0
@@ -1929,6 +2063,9 @@ def continuity_conclusion_text(rinex_diagnosis: pd.DataFrame) -> str:
 
 def coordinate_passage_conclusion_text(passages: pd.DataFrame) -> str:
     """Report recurrence with the KML discovery sample kept out of validation."""
+    if passages.empty:
+        return "无记录，无法评价固定经纬度遮挡候选段的空间重复性。"
+    require_frame_columns(passages, "coordinate_passage_conclusion_text")
     summary = coordinate_recurrence_summary(passages).set_index("统计口径")
     all_rows = summary.loc["全部坐标段通过"]
     independent = summary.loc["独立重复验证"]
@@ -1946,8 +2083,14 @@ def coordinate_passage_conclusion_text(passages: pd.DataFrame) -> str:
 
 def coordinate_passage_rows(passages: pd.DataFrame) -> list[list[str]]:
     """Format all vehicle/lap passages for a readable report table."""
+    if passages.empty:
+        return []
+    require_frame_columns(passages, "coordinate_passage_rows")
+    parsed = passages.copy()
+    for column in ("是否定位解中断", "是否异常段重叠", "是否完整通过坐标段"):
+        parsed[column] = strict_boolean_series(parsed[column], "coordinate_passage_rows", column)
     rows = []
-    ordered = passages.sort_values(["对象", "圈次"])
+    ordered = parsed.sort_values(["对象", "圈次"])
     for _, row in ordered.iterrows():
         rows.append(
             [
@@ -1955,11 +2098,11 @@ def coordinate_passage_rows(passages: pd.DataFrame) -> list[list[str]]:
                 str(int(row["圈次"])),
                 pd.Timestamp(row["进入时间"]).strftime("%H:%M:%S"),
                 pd.Timestamp(row["离开时间"]).strftime("%H:%M:%S"),
-                "是" if bool(row["是否定位解中断"]) else "否",
+                "是" if row["是否定位解中断"] else "否",
                 f3(row["RINEX完整率_pct"]),
                 f3(row["最大d_perp_m"]),
-                "是" if bool(row["是否异常段重叠"]) else "否",
-                "完整" if bool(row["是否完整通过坐标段"]) else "末端截断",
+                "是" if row["是否异常段重叠"] else "否",
+                "完整" if row["是否完整通过坐标段"] else "末端截断",
                 str(row["样本性质/验证角色"]),
             ]
         )
@@ -1972,8 +2115,8 @@ def row_by_label(df, label):
 
 def build_report(
     map_summary,
-    focus_exclusion_summary,
-    exclusion_detail,
+    anomaly_sensitivity_summary,
+    anomaly_detail,
     rinex_diagnosis,
     coordinate_passages,
     baseline_summary,
@@ -1998,9 +2141,9 @@ def build_report(
     m2 = mileage_summary[mileage_summary["rover"] == "主站-从站2"].iloc[0]
     mf1 = mileage_filtered_summary[mileage_filtered_summary["rover"] == "主站-从站1"].iloc[0]
     mf2 = mileage_filtered_summary[mileage_filtered_summary["rover"] == "主站-从站2"].iloc[0]
-    f_main = focus_exclusion_summary[focus_exclusion_summary["对象"] == "主站"].iloc[0]
-    f_rover1 = focus_exclusion_summary[focus_exclusion_summary["对象"] == "从站1"].iloc[0]
-    f_rover2 = focus_exclusion_summary[focus_exclusion_summary["对象"] == "从站2"].iloc[0]
+    f_main = anomaly_sensitivity_summary[anomaly_sensitivity_summary["对象"] == "主站"].iloc[0]
+    f_rover1 = anomaly_sensitivity_summary[anomaly_sensitivity_summary["对象"] == "从站1"].iloc[0]
+    f_rover2 = anomaly_sensitivity_summary[anomaly_sensitivity_summary["对象"] == "从站2"].iloc[0]
     persistent_descriptions = "；".join(
         f"{vehicle} {persistent_interval_text(vehicle, intervals_by_vehicle)}"
         for vehicle in ["主站", "从站1", "从站2"]
@@ -2048,14 +2191,14 @@ def build_report(
             "",
             table(
                 ["对象", "短时异常段数", "持续异常段数", "全部异常段数", "异常区段历元数", "最大d_perp(m)"],
-                anomaly_summary_rows(focus_exclusion_summary),
+                anomaly_summary_rows(anomaly_sensitivity_summary),
             ),
             "",
-            f"本次运行共识别 {len(exclusion_detail)} 个异常段，其中短时异常段 {int((exclusion_detail['异常类型'] == '短时异常段').sum())} 个、持续异常段 {int((exclusion_detail['异常类型'] == '持续异常段').sum())} 个。下表列出全部持续异常段和每车 d_perp 最大的两个短时异常段；具体数量均由本次运行结果动态生成。全部异常段的逐段口径和数值见 `anomaly_analysis/环形道_正式运动段_全部异常段明细.csv`，汇总见 `anomaly_analysis/环形道_正式运动段_异常段汇总.csv`。",
+            f"本次运行共识别 {len(anomaly_detail)} 个异常段，其中短时异常段 {int((anomaly_detail['异常类型'] == '短时异常段').sum())} 个、持续异常段 {int((anomaly_detail['异常类型'] == '持续异常段').sum())} 个。下表列出全部持续异常段和每车 d_perp 最大的两个短时异常段；具体数量均由本次运行结果动态生成。全部异常段的逐段口径和数值见 `anomaly_analysis/环形道_正式运动段_全部异常段明细.csv`，汇总见 `anomaly_analysis/环形道_正式运动段_异常段汇总.csv`。",
             "",
             table(
                 ["对象", "类型", "开始时间", "结束时间", "历元数", "持续(s)", "垂直股道距离Mean(m)", "垂直股道距离Max(m)", "依据"],
-                key_exclusion_rows(exclusion_detail),
+                key_anomaly_rows(anomaly_detail),
             ),
             "",
             "![异常距离时序与分类](anomaly_analysis/环形道_正式运动段_异常距离时序与分类.png)",
@@ -2164,14 +2307,14 @@ def build_report(
             "",
             table(
                 ["对象", "全量历元", "持续异常剔除", "短时异常剔除", "单车有效历元保留比例", "全量Mean(m)", "剔除后Mean(m)", "全量RMSE(m)", "剔除后RMSE(m)", "全量P95(m)", "剔除后P95(m)", "剔除后Max(m)"],
-                focus_exclusion_rows(focus_exclusion_summary),
+                anomaly_sensitivity_rows(anomaly_sensitivity_summary),
             ),
             "",
             "该表用于回答“仍按原固定中心线匹配，但去掉全部异常段后误差如何变化”。为更直观看出改善幅度，下面给出 Mean、RMSE、P95 和 Max 的下降量及下降比例。",
             "",
             table(
                 ["对象", "Mean下降(m)", "Mean下降比例", "RMSE下降(m)", "RMSE下降比例", "P95下降(m)", "P95下降比例", "Max下降(m)", "Max下降比例"],
-                focus_improvement_rows(focus_exclusion_summary),
+                anomaly_sensitivity_improvement_rows(anomaly_sensitivity_summary),
             ),
             "",
             "![剔除前后地图匹配误差改善](../figures/formal_motion_map_validation/环形道_正式运动段_剔除前后地图匹配误差改善.png)",
@@ -2352,38 +2495,11 @@ def mileage_stage_rows(mileage_stage_summary: pd.DataFrame):
     return rows
 
 
-def f3_or_dash(value) -> str:
-    return "-" if pd.isna(value) else f3(value)
-
-
-def exclusion_overview_rows(focus_exclusion_summary, exclusion_detail):
+def key_anomaly_rows(anomaly_detail):
     rows = []
-    for vehicle in ["主站", "从站1", "从站2"]:
-        summary = focus_exclusion_summary[focus_exclusion_summary["对象"] == vehicle].iloc[0]
-        vehicle_detail = exclusion_detail[exclusion_detail["对象"] == vehicle]
-        focus = vehicle_detail[vehicle_detail["异常类型"] == "持续异常段"]
-        short = vehicle_detail[vehicle_detail["异常类型"] == "短时异常段"]
-        rows.append(
-            [
-                vehicle,
-                str(int(len(focus))),
-                str(int(focus["区段历元数"].sum())) if len(focus) else "0",
-                f3_or_dash(focus["距离Max_m"].max() if len(focus) else np.nan),
-                str(int(len(short))),
-                str(int(short["区段历元数"].sum())) if len(short) else "0",
-                f3_or_dash(short["距离Max_m"].max() if len(short) else np.nan),
-                str(int(summary["剔除历元数"])),
-                f2(summary["保留比例_%"]),
-            ]
-        )
-    return rows
-
-
-def key_exclusion_rows(exclusion_detail):
-    rows = []
-    focus = exclusion_detail[exclusion_detail["异常类型"] == "持续异常段"]
-    short = exclusion_detail[exclusion_detail["异常类型"] == "短时异常段"]
-    selected = [focus]
+    persistent = anomaly_detail[anomaly_detail["异常类型"] == "持续异常段"]
+    short = anomaly_detail[anomaly_detail["异常类型"] == "短时异常段"]
+    selected = [persistent]
     for vehicle in ["主站", "从站1", "从站2"]:
         vehicle_short = short[short["对象"] == vehicle].sort_values("距离Max_m", ascending=False).head(2)
         selected.append(vehicle_short)
@@ -2425,10 +2541,10 @@ def en_residual_rows(en_residual_summary):
     return rows
 
 
-def focus_exclusion_rows(focus_exclusion_summary):
+def anomaly_sensitivity_rows(anomaly_sensitivity_summary):
     rows = []
     for vehicle in ["主站", "从站1", "从站2"]:
-        row = focus_exclusion_summary[focus_exclusion_summary["对象"] == vehicle].iloc[0]
+        row = anomaly_sensitivity_summary[anomaly_sensitivity_summary["对象"] == vehicle].iloc[0]
         rows.append(
             [
                 vehicle,
@@ -2448,10 +2564,10 @@ def focus_exclusion_rows(focus_exclusion_summary):
     return rows
 
 
-def focus_improvement_rows(focus_exclusion_summary):
+def anomaly_sensitivity_improvement_rows(anomaly_sensitivity_summary):
     rows = []
     for vehicle in ["主站", "从站1", "从站2"]:
-        row = focus_exclusion_summary[focus_exclusion_summary["对象"] == vehicle].iloc[0]
+        row = anomaly_sensitivity_summary[anomaly_sensitivity_summary["对象"] == vehicle].iloc[0]
 
         def diff_and_percent(full_col, filtered_col):
             full = float(row[full_col])
@@ -2473,6 +2589,7 @@ def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
     base_dir = markdown_path.parent
     lines = markdown_path.read_text(encoding="utf-8").splitlines()
     i = 0
+    table_number = 0
     while i < len(lines):
         line = lines[i]
         stripped = line.strip()
@@ -2488,14 +2605,24 @@ def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
         elif stripped.startswith("![") and "](" in stripped and stripped.endswith(")"):
             image_path = stripped.split("](", 1)[1][:-1]
             full = (base_dir / image_path).resolve()
-            if full.exists():
-                document.add_picture(str(full), width=Inches(6.4))
+            if not full.is_file():
+                raise FileNotFoundError(
+                    f"Markdown第{i + 1}行图片不存在: {image_path!r}，解析路径={str(full)!r}"
+                )
+            document.add_picture(str(full), width=Inches(6.4))
         elif stripped.startswith("| ") and " |" in stripped:
+            first_line_number = i + 1
             table_lines = []
             while i < len(lines) and lines[i].startswith("| "):
                 table_lines.append(lines[i])
                 i += 1
-            add_markdown_table(document, table_lines)
+            table_number += 1
+            add_markdown_table(
+                document,
+                table_lines,
+                table_number=table_number,
+                first_line_number=first_line_number,
+            )
             continue
         else:
             document.add_paragraph(stripped)
@@ -2504,13 +2631,28 @@ def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
     document.save(docx_path)
 
 
-def add_markdown_table(document: Document, lines):
-    rows = []
-    for line in lines:
-        if set(line.replace("|", "").replace("-", "").replace(" ", "")) == set():
-            continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        rows.append(cells)
+def add_markdown_table(
+    document: Document,
+    lines,
+    *,
+    table_number: int = 1,
+    first_line_number: int = 1,
+) -> None:
+    if not lines:
+        return
+    parsed = [parse_markdown_table_row(line) for line in lines]
+    expected = len(parsed[0])
+    for offset, cells in enumerate(parsed):
+        if len(cells) != expected:
+            raise ValueError(
+                f"Markdown表{table_number} 第{first_line_number + offset}行列数不一致："
+                f"期望{expected}列，实际{len(cells)}列"
+            )
+    rows = [
+        cells
+        for cells in parsed
+        if not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
+    ]
     if not rows:
         return
     table_obj = document.add_table(rows=len(rows), cols=len(rows[0]))

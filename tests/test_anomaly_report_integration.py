@@ -42,6 +42,8 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertEqual(offsets, sorted(offsets))
         self.assertNotIn("重点" + "核查段", source)
         self.assertNotIn("重点及" + "短时异常", source)
+        self.assertNotIn("focus_", source)
+        self.assertNotIn("exclusion", source)
         self.assertIn("全部异常段", source)
         self.assertIn("持续异常段", source)
 
@@ -116,6 +118,146 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertIn("1 次完整通过、1 次末端截断", text)
         self.assertIn("发现样本不计入独立重复验证", text)
 
+    def test_dataframe_contract_parses_supported_boolean_forms_strictly(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        values = pd.Series([True, False, 1, 0, " true ", "FALSE", "是", "否", "1", "0"])
+
+        parsed = report.strict_boolean_series(values, "test_helper", "测试布尔列")
+
+        self.assertEqual(parsed.tolist(), [True, False, True, False, True, False, True, False, True, False])
+
+    def test_dataframe_contract_rejects_nan_and_unknown_boolean_with_context(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        for bad in [np.nan, "unknown", 2]:
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError) as raised:
+                    report.strict_boolean_series(
+                        pd.Series([bad], index=[17]),
+                        "coordinate_passage_rows",
+                        "是否定位解中断",
+                    )
+                message = str(raised.exception)
+                self.assertIn("coordinate_passage_rows", message)
+                self.assertIn("是否定位解中断", message)
+                self.assertIn("17", message)
+                self.assertIn(repr(bad), message)
+
+    def test_dataframe_contract_handles_empty_frames_and_reports_missing_columns(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+
+        self.assertEqual(report.anomaly_summary_rows(pd.DataFrame()), [])
+        self.assertEqual(report.coordinate_passage_rows(pd.DataFrame()), [])
+        self.assertIn("无记录，无法评价", report.continuity_conclusion_text(pd.DataFrame()))
+        self.assertIn("无记录，无法评价", report.coordinate_passage_conclusion_text(pd.DataFrame()))
+
+        for helper, call_target in [
+            ("anomaly_summary_rows", lambda: report.anomaly_summary_rows(pd.DataFrame([{"对象": "主站"}]))),
+            ("coordinate_passage_rows", lambda: report.coordinate_passage_rows(pd.DataFrame([{"对象": "主站"}]))),
+            ("continuity_conclusion_text", lambda: report.continuity_conclusion_text(pd.DataFrame([{"对象": "主站"}]))),
+        ]:
+            with self.subTest(helper=helper):
+                with self.assertRaises(ValueError) as raised:
+                    call_target()
+                self.assertIn(helper, str(raised.exception))
+                self.assertIn("缺少列", str(raised.exception))
+
+    def test_coordinate_helpers_do_not_treat_false_strings_as_true(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        passages = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "圈次": 1,
+                    "进入时间": "2026-04-16 07:20:00",
+                    "离开时间": "2026-04-16 07:20:05",
+                    "是否定位解中断": "False",
+                    "RINEX完整率_pct": 100.0,
+                    "最大d_perp_m": 4.0,
+                    "是否异常段重叠": "否",
+                    "是否完整通过坐标段": "1",
+                    "样本性质/验证角色": "重复验证样本",
+                }
+            ]
+        )
+
+        row = report.coordinate_passage_rows(passages)[0]
+        conclusion = report.coordinate_passage_conclusion_text(passages)
+
+        self.assertEqual(row[4], "否")
+        self.assertEqual(row[7], "否")
+        self.assertEqual(row[8], "完整")
+        self.assertIn("0 次定位解中断", conclusion)
+
+    def test_generated_markdown_artifact_matches_runtime_data_and_structure(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        if not report.BASE_SINGLE_POS.exists():
+            self.skipTest("project report source data is unavailable")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            report_md = Path(temp_dir) / "report.md"
+            with (
+                patch.object(report, "REPORT_MD", report_md),
+                patch.object(report, "REPORT_DOCX", Path(temp_dir) / "report.docx"),
+                patch.object(report, "markdown_to_docx"),
+            ):
+                self.assertEqual(report.main(), 0)
+            markdown = report_md.read_text(encoding="utf-8")
+
+        detail = pd.read_csv(report.ANOMALY_REPORT_DIR / "环形道_正式运动段_全部异常段明细.csv")
+        summary = pd.read_csv(report.ANOMALY_REPORT_DIR / "环形道_正式运动段_异常段汇总.csv")
+        passage_stats = pd.read_csv(
+            report.ANOMALY_REPORT_DIR / "环形道_遮挡候选坐标段_重复验证统计.csv"
+        ).set_index("统计口径")
+        headings = [line for line in markdown.splitlines() if line.startswith("#")]
+        self.assertEqual(
+            headings,
+            [
+                "# 环形道正式运动段电子地图匹配实验报告",
+                "## 1. 实验目的",
+                "## 2. 实验数据与分析范围",
+                "## 3. 异常数据分析",
+                "### 3.1 RINEX原始观测与定位解连续性",
+                "### 3.2 固定经纬度遮挡候选段空间重复性",
+                "## 4. 方法与数学模型",
+                "## 5. 轨迹地图匹配结果",
+                "## 6. 速度特征与速度档划分",
+                "## 7. moving base RTK 基线验证结果",
+                "## 8. 累计里程差与沿线相对位置",
+                "## 9. 讨论与注意事项",
+            ],
+        )
+        short_count = int((detail["异常类型"] == "短时异常段").sum())
+        persistent_count = int((detail["异常类型"] == "持续异常段").sum())
+        self.assertIn(
+            f"共识别 {len(detail)} 个异常段，其中短时异常段 {short_count} 个、持续异常段 {persistent_count} 个",
+            markdown,
+        )
+        self.assertIn(f"共 {len(detail)} 个异常段，分别检查前后各 30 s 窗口", markdown)
+        self.assertIn("同一时刻三辆车所在位置不同", markdown)
+        self.assertIn("发现样本不计入独立重复验证", markdown)
+        for _, row in summary.iterrows():
+            total = int(row["短时异常段数"] + row["持续异常段数"])
+            self.assertIn(
+                f"| {row['对象']} | {int(row['短时异常段数'])} | {int(row['持续异常段数'])} | {total} | {int(row['异常区段历元数'])} |",
+                markdown,
+            )
+        independent = passage_stats.loc["独立重复验证"]
+        self.assertIn(
+            f"独立重复验证 {int(independent['样本数'])} 次，其中 {int(independent['定位解中断数'])} 次定位解中断、{int(independent['异常段重叠数'])} 次与异常段重叠",
+            markdown,
+        )
+        for relative_path in (
+            "anomaly_analysis/环形道_正式运动段_异常距离时序与分类.png",
+            "anomaly_analysis/环形道_正式运动段_异常空间分布.png",
+            "anomaly_analysis/环形道_正式运动段_RINEX与定位解连续性诊断.png",
+            "anomaly_analysis/环形道_正式运动段_全部异常段明细.csv",
+            "anomaly_analysis/环形道_正式运动段_异常段_RINEX与定位解连续性.csv",
+            "anomaly_analysis/环形道_遮挡候选坐标段_三车每圈通过诊断.csv",
+        ):
+            self.assertIn(relative_path, markdown)
+        self.assertNotIn("重点" + "核查段", markdown)
+        self.assertEqual(sum(line.startswith("![") for line in markdown.splitlines()), 18)
+        self.assertEqual(sum(line.startswith("| ---") for line in markdown.splitlines()), 10)
+
     def test_persistent_highlights_are_derived_from_supplied_intervals(self):
         report = importlib.import_module("generate_环形道_formal_motion_report")
         self.assertTrue(hasattr(report, "persistent_highlight_intervals"))
@@ -175,7 +317,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
 
         self.assertNotIn("add_persistent_highlights(", source[start:next_function])
 
-    def test_legacy_focus_highlight_helpers_are_removed(self):
+    def test_legacy_persistent_highlight_helpers_are_removed(self):
         update_source = (
             self.project_root / "update_环形道_speed_metric_figures.py"
         ).read_text(encoding="utf-8")
@@ -212,7 +354,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
                 patch.object(report, "ANOMALY_REPORT_DIR", anomaly_dir),
                 patch.object(report, "ROOT", Path(temp_dir)),
                 patch.object(report, "plot_map_validation"),
-                patch.object(report, "plot_focus_exclusion_improvement"),
+                patch.object(report, "plot_anomaly_sensitivity_improvement"),
             ):
                 summary, detail, filtered, intervals = report.build_anomaly_outputs(matched_by_vehicle, [])
 
@@ -245,7 +387,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
                 patch.object(report, "ANOMALY_REPORT_DIR", Path(temp_dir) / "anomaly_analysis"),
                 patch.object(report, "ROOT", Path(temp_dir)),
                 patch.object(report, "plot_map_validation"),
-                patch.object(report, "plot_focus_exclusion_improvement"),
+                patch.object(report, "plot_anomaly_sensitivity_improvement"),
             ):
                 summary, detail, filtered, intervals = report.build_anomaly_outputs(matched_by_vehicle, [])
 
@@ -802,6 +944,55 @@ class AnomalyArtifactTests(unittest.TestCase):
             self.assertTrue(all(not label.get_visible() for label in rover1_top.get_xticklabels()))
         finally:
             plt.close(figure)
+
+
+class MarkdownDocxContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.report = importlib.import_module("generate_环形道_formal_motion_report")
+
+    def test_missing_markdown_image_fails_with_line_and_resolved_path(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            markdown = root / "report.md"
+            markdown.write_text("# 标题\n\n![缺图](images/missing.png)\n", encoding="utf-8")
+            with self.assertRaises(FileNotFoundError) as raised:
+                self.report.markdown_to_docx(markdown, root / "report.docx")
+
+        message = str(raised.exception)
+        self.assertIn("第3行", message)
+        self.assertIn("images/missing.png", message)
+
+    def test_markdown_table_rejects_inconsistent_column_count_with_context(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            markdown = root / "report.md"
+            markdown.write_text(
+                "# 标题\n\n| A | B |\n| --- | --- |\n| only-one |\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as raised:
+                self.report.markdown_to_docx(markdown, root / "report.docx")
+
+        message = str(raised.exception)
+        self.assertIn("表1", message)
+        self.assertIn("第5行", message)
+        self.assertIn("期望2列", message)
+        self.assertIn("实际1列", message)
+
+    def test_table_escapes_pipes_backslashes_and_newlines_and_docx_restores_them(self):
+        markdown_table = self.report.table(
+            ["名称", "说明"],
+            [[r"A\B|C", "第一行\n第二行"]],
+        )
+        self.assertIn(r"A\\B\|C", markdown_table)
+        self.assertIn("第一行<br>第二行", markdown_table)
+
+        document = self.report.Document()
+        self.report.add_markdown_table(document, markdown_table.splitlines(), table_number=2, first_line_number=10)
+
+        self.assertEqual(document.tables[0].cell(1, 0).text, r"A\B|C")
+        self.assertEqual(document.tables[0].cell(1, 1).text, "第一行\n第二行")
 
 
 if __name__ == "__main__":
