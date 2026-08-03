@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import call, patch
 
+import matplotlib.image as mpimg
+import numpy as np
 import pandas as pd
 
 
@@ -475,6 +477,110 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertEqual(source, ("主站", 3))
         self.assertLess(float(third["起点最近距离_m"]), 1e-6)
         self.assertLess(float(third["终点最近距离_m"]), 0.001)
+
+
+class AnomalyArtifactTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.report = importlib.import_module("generate_环形道_formal_motion_report")
+        cls.report.configure_matplotlib()
+        cls.source = Path(cls.report.__file__).read_text(encoding="utf-8")
+
+    def test_anomaly_artifact_names_are_declared(self):
+        for name in (
+            "环形道_正式运动段_异常距离时序与分类.png",
+            "环形道_正式运动段_异常空间分布.png",
+            "环形道_正式运动段_RINEX与定位解连续性诊断.png",
+        ):
+            self.assertIn(name, self.source)
+
+    def test_spatial_plot_selects_only_epochs_strictly_over_five_metres(self):
+        index = pd.date_range("2026-04-16 07:20:00", periods=5, freq="s")
+        # The middle 2 m epoch is bridged into one merged anomaly segment but is
+        # not itself a d_perp > 5 m anomalous epoch.
+        matched = pd.DataFrame(
+            {
+                "distance_m": [5.0, 6.0, 2.0, 7.0, np.nan],
+                "lon": [116.0, 116.1, 116.2, 116.3, 116.4],
+                "lat": [40.0, 40.1, 40.2, 40.3, 40.4],
+            },
+            index=index,
+        )
+
+        points = self.report.strict_anomaly_epoch_points(matched)
+
+        self.assertEqual(points.index.tolist(), [index[1], index[3]])
+
+    def test_three_anomaly_figures_are_word_sized_and_nonempty(self):
+        report = self.report
+        index = pd.date_range(report.START, periods=12, freq="s")
+        matched_by_vehicle = {
+            vehicle: pd.DataFrame(
+                {
+                    "distance_m": np.linspace(1.0, 8.0, len(index)),
+                    "lon": np.linspace(116.51, 116.52, len(index)) + offset,
+                    "lat": np.linspace(39.99, 40.00, len(index)),
+                },
+                index=index,
+            )
+            for vehicle, offset in {"主站": 0.0, "从站1": 0.0001, "从站2": 0.0002}.items()
+        }
+        detail = pd.DataFrame(
+            [
+                {
+                    "对象": vehicle,
+                    "异常类型": "短时异常段" if vehicle != "从站2" else "持续异常段",
+                    "开始时间": index[7],
+                    "结束时间": index[-1],
+                }
+                for vehicle in matched_by_vehicle
+            ]
+        )
+        reference = [
+            report.MapPiece(
+                name="固定轨道中心线",
+                lon=np.array([116.51, 116.52]),
+                lat=np.array([39.99, 40.00]),
+                alt=np.zeros(2),
+                columns=[],
+            )
+        ]
+        diagnosis_rows = []
+        for vehicle in matched_by_vehicle:
+            for segment_number in range(1, 48):
+                diagnosis_rows.append(
+                    {
+                        "对象": vehicle,
+                        "异常开始": index[0] + pd.Timedelta(seconds=segment_number),
+                        "RINEX_完整率_pct": 100.0,
+                        "定位解_完整率_pct": 90.0,
+                        "RINEX_最大时间间隔_s": 1.0,
+                        "定位解_最大时间间隔_s": 3.0,
+                    }
+                )
+        diagnosis = pd.DataFrame(diagnosis_rows)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(report, "ANOMALY_REPORT_DIR", Path(temp_dir)):
+                paths = [
+                    report.plot_anomaly_distance_series(matched_by_vehicle, detail),
+                    report.plot_anomaly_spatial_distribution(reference, matched_by_vehicle),
+                    report.plot_continuity_diagnosis(diagnosis),
+                ]
+            for output in paths:
+                image = mpimg.imread(output)
+                self.assertGreaterEqual(image.shape[0], 1000)
+                self.assertGreaterEqual(image.shape[1], 1600)
+                self.assertGreater(output.stat().st_size, 20_000)
+
+    def test_empty_continuity_diagnosis_still_writes_a_readable_figure(self):
+        report = self.report
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(report, "ANOMALY_REPORT_DIR", Path(temp_dir)):
+                output = report.plot_continuity_diagnosis(pd.DataFrame())
+
+            self.assertTrue(output.exists())
+            self.assertGreater(output.stat().st_size, 10_000)
 
 
 if __name__ == "__main__":

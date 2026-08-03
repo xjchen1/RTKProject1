@@ -17,7 +17,9 @@ from concurrent.futures import ProcessPoolExecutor
 from itertools import repeat
 from pathlib import Path
 
+import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
+import matplotlib.ticker as mticker
 import numpy as np
 import pandas as pd
 from docx import Document
@@ -95,6 +97,15 @@ PERSISTENT_COLORS = {
     "主站": "#d62728",
     "从站1": "#2ca02c",
     "从站2": "#ff7f0e",
+}
+VEHICLE_COLORS = {
+    "主站": "#0057b8",
+    "从站1": "#e56b00",
+    "从站2": "#2a8f3a",
+}
+ANOMALY_TYPE_COLORS = {
+    "短时异常段": "#f2b701",
+    "持续异常段": "#d62728",
 }
 SPEED_STAGE_TARGETS = [
     ("30 km/h速度阶段", 30.0),
@@ -208,7 +219,13 @@ def main() -> int:
         fixed_centerline_pieces,
     )
     continuity_solutions = load_continuity_solution_frames()
-    _, rinex_summaries = build_rinex_continuity_outputs(exclusion_detail, continuity_solutions)
+    continuity_diagnosis, rinex_summaries = build_rinex_continuity_outputs(
+        exclusion_detail,
+        continuity_solutions,
+    )
+    plot_anomaly_distance_series(matched_by_vehicle, exclusion_detail)
+    plot_anomaly_spatial_distribution(fixed_centerline_pieces, matched_by_vehicle)
+    plot_continuity_diagnosis(continuity_diagnosis)
     build_coordinate_passage_outputs(
         full_period_trajectories,
         main_loop,
@@ -326,6 +343,277 @@ def dedupe_axis_legend(ax, loc="upper right", **kwargs) -> None:
         seen.add(label)
     if unique_handles:
         ax.legend(unique_handles, unique_labels, loc=loc, **kwargs)
+
+
+def strict_anomaly_epoch_points(matched: pd.DataFrame, threshold_m: float = 5.0) -> pd.DataFrame:
+    """Return observed epochs whose perpendicular map distance strictly exceeds the threshold."""
+    distance = pd.to_numeric(
+        matched.get("distance_m", pd.Series(index=matched.index, dtype=float)),
+        errors="coerce",
+    )
+    return matched.loc[distance > threshold_m]
+
+
+def _anomaly_figure_path(filename: str) -> Path:
+    ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    return ANOMALY_REPORT_DIR / filename
+
+
+def plot_anomaly_distance_series(
+    matched_by_vehicle: dict[str, pd.DataFrame],
+    anomaly_detail: pd.DataFrame,
+) -> Path:
+    """Plot full-scope perpendicular distance with short/persistent segment classes."""
+    vehicles = ["主站", "从站1", "从站2"]
+    fig, axes = plt.subplots(3, 1, figsize=(15, 9), sharex=True)
+    for ax, vehicle in zip(axes, vehicles):
+        matched = matched_by_vehicle.get(vehicle, pd.DataFrame()).sort_index()
+        distance = pd.to_numeric(
+            matched.get("distance_m", pd.Series(index=matched.index, dtype=float)),
+            errors="coerce",
+        )
+        ax.plot(
+            matched.index,
+            distance,
+            color=VEHICLE_COLORS[vehicle],
+            lw=0.9,
+            label="d_perp",
+            zorder=3,
+        )
+        ax.axhline(5.0, color="#555555", ls="--", lw=1.0, label="5 m阈值", zorder=2)
+        current = (
+            anomaly_detail[anomaly_detail["对象"] == vehicle]
+            if not anomaly_detail.empty and "对象" in anomaly_detail
+            else pd.DataFrame()
+        )
+        for _, row in current.iterrows():
+            anomaly_type = str(row["异常类型"])
+            start = pd.Timestamp(row["开始时间"])
+            end = pd.Timestamp(row["结束时间"])
+            # A one-epoch segment otherwise has zero rendered width.
+            visible_end = max(end, start + pd.Timedelta(milliseconds=500))
+            ax.axvspan(
+                start,
+                visible_end,
+                color=ANOMALY_TYPE_COLORS[anomaly_type],
+                alpha=0.18,
+                label=anomaly_type,
+                zorder=1,
+            )
+        ax.set_xlim(pd.Timestamp(START), pd.Timestamp(END))
+        ax.set_ylim(bottom=0.0)
+        ax.set_ylabel("d_perp (m)")
+        ax.set_title(f"{vehicle}（{len(current)} 个异常段）", loc="left", fontsize=11)
+        ax.grid(True, alpha=0.25)
+        dedupe_axis_legend(ax, loc="upper right", ncol=2, fontsize=8.5, framealpha=0.92)
+    axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+    axes[-1].xaxis.set_major_locator(mdates.MinuteLocator(interval=5))
+    axes[-1].set_xlabel("时间（GPST）")
+    fig.suptitle(
+        "环形道正式运动段异常距离时序与分类（完整时间范围）",
+        fontsize=15,
+        y=0.985,
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.965))
+    output = _anomaly_figure_path("环形道_正式运动段_异常距离时序与分类.png")
+    fig.savefig(output, dpi=180, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return output
+
+
+def plot_anomaly_spatial_distribution(
+    reference_track_pieces,
+    matched_by_vehicle: dict[str, pd.DataFrame],
+) -> Path:
+    """Plot only actual d_perp > 5 m epochs, excluding normal bridge epochs."""
+    fig, ax = plt.subplots(figsize=(11, 9))
+    latitude_values = []
+    for index, piece in enumerate(reference_track_pieces):
+        lon = np.asarray(piece.lon, dtype=float)
+        lat = np.asarray(piece.lat, dtype=float)
+        latitude_values.extend(lat[np.isfinite(lat)].tolist())
+        ax.plot(
+            lon,
+            lat,
+            color="#4d4d4d",
+            lw=1.6,
+            label="固定轨道中心线" if index == 0 else "",
+            zorder=1,
+        )
+    for vehicle in ["主站", "从站1", "从站2"]:
+        matched = matched_by_vehicle.get(vehicle, pd.DataFrame())
+        points = strict_anomaly_epoch_points(matched)
+        if points.empty or not {"lon", "lat"}.issubset(points.columns):
+            continue
+        valid = points[["lon", "lat"]].apply(pd.to_numeric, errors="coerce").dropna()
+        latitude_values.extend(valid["lat"].tolist())
+        ax.scatter(
+            valid["lon"],
+            valid["lat"],
+            s=18,
+            alpha=0.78,
+            edgecolors="white",
+            linewidths=0.25,
+            color=VEHICLE_COLORS[vehicle],
+            label=f"{vehicle}异常历元（{len(valid)}）",
+            zorder=2,
+        )
+    if latitude_values:
+        mean_latitude = float(np.mean(latitude_values))
+        ax.set_aspect(1.0 / math.cos(math.radians(mean_latitude)), adjustable="datalim")
+    ax.set_xlabel("经度（°）")
+    ax.set_ylabel("纬度（°）")
+    ax.ticklabel_format(axis="both", style="plain", useOffset=False)
+    ax.set_title("环形道正式运动段 d_perp > 5 m 异常历元空间分布", fontsize=15)
+    ax.grid(True, alpha=0.25)
+    dedupe_axis_legend(ax, loc="best", fontsize=9, framealpha=0.94)
+    fig.text(
+        0.5,
+        0.018,
+        "图中仅绘制实际 d_perp > 5 m 的历元；不包含由“相邻超限间隔 ≤ 3 s”规则并入异常区段的正常桥接点。",
+        ha="center",
+        fontsize=9,
+        color="#444444",
+    )
+    fig.tight_layout(rect=(0, 0.045, 1, 0.965))
+    output = _anomaly_figure_path("环形道_正式运动段_异常空间分布.png")
+    fig.savefig(output, dpi=180, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return output
+
+
+def plot_continuity_diagnosis(diagnosis: pd.DataFrame) -> Path:
+    """Plot readable per-vehicle completeness and maximum-gap diagnostics."""
+    output = _anomaly_figure_path("环形道_正式运动段_RINEX与定位解连续性诊断.png")
+    if diagnosis.empty:
+        fig, ax = plt.subplots(figsize=(15, 8))
+        ax.axis("off")
+        ax.text(
+            0.5,
+            0.54,
+            "正式运动段未检测到异常段",
+            ha="center",
+            va="center",
+            fontsize=20,
+            weight="bold",
+        )
+        ax.text(
+            0.5,
+            0.45,
+            "无需生成 RINEX 与定位解连续性窗口诊断",
+            ha="center",
+            va="center",
+            fontsize=13,
+            color="#555555",
+        )
+        fig.savefig(output, dpi=180, bbox_inches="tight", facecolor="white")
+        plt.close(fig)
+        return output
+
+    ordered = diagnosis.copy()
+    if "异常开始" in ordered:
+        ordered["异常开始"] = pd.to_datetime(ordered["异常开始"])
+        ordered = ordered.sort_values(["对象", "异常开始"])
+    fig, axes = plt.subplots(2, 3, figsize=(15, 8), squeeze=False)
+    rinex_color = "#0057b8"
+    solution_color = "#e56b00"
+    for column, vehicle in enumerate(["主站", "从站1", "从站2"]):
+        current = ordered[ordered["对象"] == vehicle].reset_index(drop=True)
+        top = axes[0, column]
+        bottom = axes[1, column]
+        if current.empty:
+            for ax in (top, bottom):
+                ax.text(0.5, 0.5, "无异常段", transform=ax.transAxes, ha="center", va="center")
+                ax.set_xticks([])
+            top.set_title(f"{vehicle}（0 段）", fontsize=12)
+            continue
+        x = np.arange(1, len(current) + 1)
+        top.plot(
+            x,
+            pd.to_numeric(current["RINEX_完整率_pct"], errors="coerce"),
+            color=rinex_color,
+            marker="o",
+            markersize=2.8,
+            lw=1.1,
+            label="RINEX完整率",
+        )
+        top.plot(
+            x,
+            pd.to_numeric(current["定位解_完整率_pct"], errors="coerce"),
+            color=solution_color,
+            ls="--",
+            marker="s",
+            markersize=2.6,
+            lw=1.1,
+            label="定位解完整率",
+        )
+        top.axhline(100.0, color="#555555", ls=":", lw=1.0, label="100% 基线")
+        top.set_ylim(0, 105)
+        top.set_title(f"{vehicle}（{len(current)} 段）", fontsize=12)
+        top.yaxis.set_major_locator(mticker.MultipleLocator(20))
+        top.grid(True, alpha=0.25)
+
+        bottom.plot(
+            x,
+            pd.to_numeric(current["RINEX_最大时间间隔_s"], errors="coerce"),
+            color=rinex_color,
+            marker="o",
+            markersize=2.8,
+            lw=1.1,
+            label="RINEX最大间隔",
+        )
+        bottom.plot(
+            x,
+            pd.to_numeric(current["定位解_最大时间间隔_s"], errors="coerce"),
+            color=solution_color,
+            ls="--",
+            marker="s",
+            markersize=2.6,
+            lw=1.1,
+            label="定位解最大间隔",
+        )
+        bottom.set_ylim(bottom=0)
+        bottom.xaxis.set_major_locator(mticker.MaxNLocator(nbins=8, integer=True))
+        bottom.grid(True, alpha=0.25)
+    axes[0, 0].set_ylabel("完整率（%）")
+    axes[1, 0].set_ylabel("最大时间间隔（s）")
+    for ax in axes[1, :]:
+        ax.set_xlabel("该车异常段序号")
+    legend_handles = []
+    legend_labels = []
+    for ax in (axes[0, 0], axes[1, 0]):
+        handles, labels = ax.get_legend_handles_labels()
+        for handle, label in zip(handles, labels):
+            if label not in legend_labels:
+                legend_handles.append(handle)
+                legend_labels.append(label)
+    if legend_handles:
+        fig.legend(
+            legend_handles,
+            legend_labels,
+            loc="upper center",
+            bbox_to_anchor=(0.5, 0.925),
+            ncol=5,
+            fontsize=9,
+            framealpha=0.94,
+        )
+    fig.suptitle(
+        "环形道正式运动段异常段 RINEX 与定位解连续性诊断",
+        fontsize=15,
+        y=0.99,
+    )
+    fig.text(
+        0.5,
+        0.012,
+        "每车按异常开始时间独立编号；上排为异常窗口历元完整率，下排为相邻历元最大时间间隔。",
+        ha="center",
+        fontsize=9,
+        color="#444444",
+    )
+    fig.tight_layout(rect=(0.02, 0.045, 1, 0.88), h_pad=1.2, w_pad=1.0)
+    fig.savefig(output, dpi=180, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return output
 
 
 def build_fixed_centerline_pieces(loop):
