@@ -315,21 +315,6 @@ def add_persistent_highlights(ax, intervals_by_vehicle, vehicles=None) -> None:
         ax.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.12, label=label)
 
 
-def focus_highlight_intervals(vehicles=None):
-    """Compatibility path for legacy figure scripts using generated anomaly detail."""
-    detail_path = ANOMALY_REPORT_DIR / "环形道_正式运动段_全部异常段明细.csv"
-    if not detail_path.exists():
-        return []
-    detail = pd.read_csv(detail_path, parse_dates=["开始时间", "结束时间"])
-    return persistent_highlight_intervals(persistent_intervals_by_vehicle(detail), vehicles)
-
-
-def add_focus_highlights(ax, vehicles=None) -> None:
-    """Compatibility path for legacy figure scripts using generated anomaly detail."""
-    for start, end, color, label in focus_highlight_intervals(vehicles):
-        ax.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.12, label=label)
-
-
 def dedupe_axis_legend(ax, loc="upper right", **kwargs) -> None:
     handles, labels = ax.get_legend_handles_labels()
     unique_handles = []

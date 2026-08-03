@@ -78,6 +78,15 @@ def load_projected_speed(vehicle: str) -> pd.DataFrame:
     return data.set_index("time").sort_index()
 
 
+def load_persistent_intervals() -> dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]]:
+    """Load automatically detected persistent intervals for diagnostic figures."""
+    detail_path = report.ANOMALY_REPORT_DIR / "环形道_正式运动段_全部异常段明细.csv"
+    if not detail_path.exists():
+        return {vehicle: [] for vehicle in ["主站", "从站1", "从站2"]}
+    detail = pd.read_csv(detail_path, parse_dates=["开始时间", "结束时间"])
+    return report.persistent_intervals_by_vehicle(detail)
+
+
 def add_time_marks(ax) -> None:
     prep_start = pd.Timestamp(report.PREP_START)
     prep_end = pd.Timestamp(report.PREP_END)
@@ -160,13 +169,14 @@ def plot_scope_with_doppler(loop: dict, trajectories: dict[str, pd.DataFrame], d
 def plot_baseline_length_with_doppler(doppler_by_vehicle: dict[str, pd.DataFrame]) -> Path:
     fig, axes = plt.subplots(2, 1, figsize=(15, 8.5), sharex=True)
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
+    intervals_by_vehicle = load_persistent_intervals()
     for ax, rover in zip(axes, ["从站1", "从站2"]):
         validation = pd.read_csv(BASELINE_REPORT_DIR / f"主站_{rover}_正式运动段基线地图误差.csv")
         validation["time"] = pd.to_datetime(validation["time"])
         validation = validation.set_index("time").sort_index()
         ax.plot(validation.index, validation["solved_horizontal_length_m"], color="#222222", lw=1.1, label="RTK水平基线长度")
         ax.plot(validation.index, validation["ref_horizontal_length_m"], color="#d62728", lw=1.0, ls="--", label="地图参考水平长度")
-        report.add_focus_highlights(ax, ["主站", rover])
+        report.add_persistent_highlights(ax, intervals_by_vehicle, ["主站", rover])
         ax.set_title(f"主站-{rover} 正式运动段基线长度与Doppler速度随时间变化")
         ax.set_ylabel("Length (m)")
         ax.grid(True, alpha=0.25)

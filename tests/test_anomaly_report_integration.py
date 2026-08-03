@@ -85,6 +85,26 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
 
         self.assertNotIn("add_persistent_highlights(", source[start:next_function])
 
+    def test_legacy_focus_highlight_helpers_are_removed(self):
+        update_source = (
+            self.project_root / "update_环形道_speed_metric_figures.py"
+        ).read_text(encoding="utf-8")
+        combined_source = self.source + update_source
+
+        self.assertNotIn("focus_highlight_intervals", combined_source)
+        self.assertNotIn("add_focus_highlights", combined_source)
+
+    def test_joint_baseline_diagnostic_loads_and_renders_persistent_intervals(self):
+        update_source = (
+            self.project_root / "update_环形道_speed_metric_figures.py"
+        ).read_text(encoding="utf-8")
+        start = update_source.index("def plot_baseline_length_with_doppler(")
+        next_function = update_source.index("\ndef ", start + 1)
+        function_source = update_source[start:next_function]
+
+        self.assertIn("load_persistent_intervals()", function_source)
+        self.assertIn("report.add_persistent_highlights(", function_source)
+
     def test_build_anomaly_outputs_detects_filters_and_writes_all_vehicles(self):
         report = importlib.import_module("generate_环形道_formal_motion_report")
         self.assertTrue(hasattr(report, "build_anomaly_outputs"))
