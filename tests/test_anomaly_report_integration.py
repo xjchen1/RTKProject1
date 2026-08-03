@@ -1,4 +1,5 @@
 import importlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import unittest
@@ -194,12 +195,16 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
             self.skipTest("project report source data is unavailable")
         with tempfile.TemporaryDirectory() as temp_dir:
             report_md = Path(temp_dir) / "report.md"
+            report_docx = Path(temp_dir) / "report.docx"
             with (
                 patch.object(report, "REPORT_MD", report_md),
-                patch.object(report, "REPORT_DOCX", Path(temp_dir) / "report.docx"),
+                patch.object(report, "REPORT_DOCX", report_docx),
                 patch.object(report, "markdown_to_docx"),
+                patch.object(report, "validate_final_report_artifacts") as validate_artifacts,
+                patch.object(report, "ProcessPoolExecutor", ThreadPoolExecutor),
             ):
                 self.assertEqual(report.main(), 0)
+            validate_artifacts.assert_called_once_with(report_md, report_docx)
             markdown = report_md.read_text(encoding="utf-8")
 
         detail = pd.read_csv(report.ANOMALY_REPORT_DIR / "环形道_正式运动段_全部异常段明细.csv")

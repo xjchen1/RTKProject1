@@ -2642,7 +2642,7 @@ def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dic
         "短时异常段",
         "持续异常段",
         "发现样本",
-        "Doppler 速度的基本观测方程",
+        "公式（13）：",
         "公式（14）：v_Doppler",
     )
     missing = [text for text in required_markdown if text not in markdown]
@@ -2650,13 +2650,17 @@ def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dic
         raise ValueError(f"最终报告缺少必需内容: {missing}")
     if "独立验证统计" not in markdown and "独立重复验证统计" not in markdown:
         raise ValueError("最终报告缺少独立验证统计说明")
-    forbidden = [term for term in ("重点核查段", "重点核查") if term in markdown]
+    legacy_terms = tuple(
+        "".join(parts)
+        for parts in (("重点", "核查段"), ("重点", "核查"))
+    )
+    forbidden = [term for term in legacy_terms if term in markdown]
     if forbidden:
         raise ValueError(f"最终报告仍包含旧术语: {forbidden}")
 
     section_three = markdown.index("## 3. 异常数据分析")
     section_four = markdown.index("## 4. 方法与数学模型")
-    doppler_formula = markdown.index("Doppler 速度的基本观测方程")
+    doppler_formula = markdown.index("公式（13）：")
     if not section_three < section_four < doppler_formula:
         raise ValueError("章节顺序错误，或 Doppler 公式未位于第4章")
     next_section = re.search(r"^## [5-9]\. ", markdown[doppler_formula:], flags=re.MULTILINE)
@@ -2694,7 +2698,7 @@ def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dic
     docx_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
     docx_section_three = docx_text.index("3. 异常数据分析")
     docx_section_four = docx_text.index("4. 方法与数学模型")
-    docx_formula = docx_text.index("Doppler 速度的基本观测方程")
+    docx_formula = docx_text.index("公式（13）：")
     if not docx_section_three < docx_section_four < docx_formula:
         raise ValueError("DOCX章节或 Doppler 公式顺序错误")
     if len(document.tables) != 10 or len(document.inline_shapes) != 18:

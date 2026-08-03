@@ -60,6 +60,7 @@ class FinalReportArtifactValidationTests(unittest.TestCase):
                 "发现样本与独立验证统计均已给出。",
                 "## 4. 方法与数学模型",
                 "Doppler 速度的基本观测方程。",
+                "公式（13）：u^T v_r - b_dot_r = u^T v_s + lambda D - b_dot_s。",
                 "公式（14）：v_Doppler = sqrt(v_E^2 + v_N^2)。",
             ]
             for index in range(10):
