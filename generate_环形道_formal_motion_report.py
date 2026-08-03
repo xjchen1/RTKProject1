@@ -92,6 +92,7 @@ REPORT_ROOT = ROOT / "outputs" / "环形道" / "reports"
 ANOMALY_REPORT_DIR = REPORT_ROOT / "anomaly_analysis"
 FORMAL_MAP_DIR = REPORT_ROOT / "formal_motion_map_validation"
 FORMAL_BASELINE_DIR = REPORT_ROOT / "formal_motion_baseline_validation"
+FORMAL_MAP_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_map_validation"
 FORMAL_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_baseline_validation"
 MAP_VALIDATION_DIR = REPORT_ROOT / "map_validation"
 MAP_VALIDATION_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "map_validation"
@@ -186,6 +187,7 @@ def main() -> int:
     ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
     FORMAL_MAP_DIR.mkdir(parents=True, exist_ok=True)
     FORMAL_BASELINE_DIR.mkdir(parents=True, exist_ok=True)
+    FORMAL_MAP_FIG_DIR.mkdir(parents=True, exist_ok=True)
     FORMAL_FIG_DIR.mkdir(parents=True, exist_ok=True)
     MAP_VALIDATION_DIR.mkdir(parents=True, exist_ok=True)
     MAP_VALIDATION_FIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -631,7 +633,7 @@ def build_fixed_centerline_pieces(loop):
 def build_formal_map_outputs(matched_by_vehicle, reference_track_pieces, intervals_by_vehicle):
     """Write formal map-matching CSVs, figures and summary table."""
     summary_rows = []
-    figure_dir = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_map_validation"
+    figure_dir = FORMAL_MAP_FIG_DIR
     figure_dir.mkdir(parents=True, exist_ok=True)
     for vehicle, matched_points in matched_by_vehicle.items():
         write_csv(FORMAL_MAP_DIR / f"{vehicle}_正式运动段_matched_points.csv", matched_points)
@@ -657,7 +659,7 @@ def build_anomaly_outputs(matched_by_vehicle, reference_track_pieces):
     intervals_by_vehicle = persistent_intervals_by_vehicle(detail)
     metric_rows = []
     filtered_by_vehicle = {}
-    figure_dir = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_map_validation"
+    figure_dir = FORMAL_MAP_FIG_DIR
     figure_dir.mkdir(parents=True, exist_ok=True)
     for vehicle, matched in matched_by_vehicle.items():
         vehicle_detail = detail[detail["对象"] == vehicle]
@@ -1170,7 +1172,7 @@ def persistent_interval_text(vehicle: str, intervals_by_vehicle) -> str:
 
 def plot_anomaly_sensitivity_improvement(summary: pd.DataFrame) -> None:
     """Plot before/after map-matching metrics and explicit improvement amounts."""
-    figure_dir = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_map_validation"
+    figure_dir = FORMAL_MAP_FIG_DIR
     figure_dir.mkdir(parents=True, exist_ok=True)
     vehicles = summary["对象"].tolist()
     x = np.arange(len(vehicles))

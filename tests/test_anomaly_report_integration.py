@@ -214,6 +214,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
             self.skipTest("project report source data is unavailable")
         delivery_roots = (
             report.REPORT_ROOT,
+            report.FORMAL_MAP_FIG_DIR,
             report.FORMAL_FIG_DIR,
             report.MAP_VALIDATION_FIG_DIR,
         )
@@ -226,6 +227,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
             formal_baseline_dir = report_root / "formal_motion_baseline_validation"
             map_validation_dir = report_root / "map_validation"
             formal_fig_dir = output_root / "figures" / "formal_motion_baseline_validation"
+            formal_map_fig_dir = output_root / "figures" / "formal_motion_map_validation"
             map_validation_fig_dir = output_root / "figures" / "map_validation"
             report_md = report_root / "report.md"
             report_docx = report_root / "report.docx"
@@ -237,6 +239,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
                 patch.object(report, "REPORT_ROOT", report_root),
                 patch.object(report, "ANOMALY_REPORT_DIR", anomaly_dir),
                 patch.object(report, "FORMAL_MAP_DIR", formal_map_dir),
+                patch.object(report, "FORMAL_MAP_FIG_DIR", formal_map_fig_dir),
                 patch.object(report, "FORMAL_BASELINE_DIR", formal_baseline_dir),
                 patch.object(report, "FORMAL_FIG_DIR", formal_fig_dir),
                 patch.object(report, "MAP_VALIDATION_DIR", map_validation_dir),
