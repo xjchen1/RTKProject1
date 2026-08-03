@@ -81,10 +81,60 @@ def load_projected_speed(vehicle: str) -> pd.DataFrame:
 def load_persistent_intervals() -> dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]]:
     """Load automatically detected persistent intervals for diagnostic figures."""
     detail_path = report.ANOMALY_REPORT_DIR / "环形道_正式运动段_全部异常段明细.csv"
-    if not detail_path.exists():
-        return {vehicle: [] for vehicle in ["主站", "从站1", "从站2"]}
-    detail = pd.read_csv(detail_path, parse_dates=["开始时间", "结束时间"])
-    return report.persistent_intervals_by_vehicle(detail)
+    vehicles = ("主站", "从站1", "从站2")
+    empty_intervals = {vehicle: [] for vehicle in vehicles}
+    if not detail_path.exists() or detail_path.stat().st_size == 0:
+        return empty_intervals
+    try:
+        detail = pd.read_csv(detail_path, dtype=str, keep_default_na=False)
+    except pd.errors.EmptyDataError:
+        return empty_intervals
+
+    required_columns = ("对象", "异常类型", "开始时间", "结束时间")
+    missing_columns = [column for column in required_columns if column not in detail.columns]
+    if missing_columns:
+        raise ValueError(f"{detail_path}: 异常明细缺少必需列: {', '.join(missing_columns)}")
+    if detail.empty:
+        return empty_intervals
+
+    persistent = detail.loc[
+        detail["异常类型"].eq("持续异常段"), list(required_columns)
+    ].copy()
+    if persistent.empty:
+        return empty_intervals
+
+    unknown = persistent.loc[~persistent["对象"].isin(vehicles)]
+    if not unknown.empty:
+        row_index, row = next(unknown.iterrows())
+        raise ValueError(
+            f"{detail_path}: CSV行号 {int(row_index) + 2} 包含未知对象 {row['对象']!r}; "
+            f"允许的对象为 {', '.join(vehicles)}"
+        )
+
+    persistent["_start"] = pd.to_datetime(persistent["开始时间"], errors="coerce")
+    persistent["_end"] = pd.to_datetime(persistent["结束时间"], errors="coerce")
+    invalid_time = persistent.loc[persistent["_start"].isna() | persistent["_end"].isna()]
+    if not invalid_time.empty:
+        row_index, row = next(invalid_time.iterrows())
+        raise ValueError(
+            f"{detail_path}: CSV行号 {int(row_index) + 2} 对象 {row['对象']!r} 的持续异常段时间无效; "
+            f"开始时间={row['开始时间']!r}, 结束时间={row['结束时间']!r}"
+        )
+    reversed_interval = persistent.loc[persistent["_start"] > persistent["_end"]]
+    if not reversed_interval.empty:
+        row_index, row = next(reversed_interval.iterrows())
+        raise ValueError(
+            f"{detail_path}: CSV行号 {int(row_index) + 2} 对象 {row['对象']!r} 的持续异常段开始时间晚于结束时间; "
+            f"开始时间={row['开始时间']!r}, 结束时间={row['结束时间']!r}"
+        )
+
+    intervals = {vehicle: [] for vehicle in vehicles}
+    for vehicle in vehicles:
+        vehicle_rows = persistent.loc[persistent["对象"].eq(vehicle)].sort_values(
+            "_start", kind="mergesort"
+        )
+        intervals[vehicle] = list(zip(vehicle_rows["_start"], vehicle_rows["_end"]))
+    return intervals
 
 
 def add_time_marks(ax) -> None:

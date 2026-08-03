@@ -12,6 +12,10 @@ import update_环形道_speed_metric_figures as speed_figures
 
 
 class DopplerReportRevisionTests(unittest.TestCase):
+    def _load_persistent_intervals_from(self, anomaly_dir: Path):
+        with patch.object(speed_figures.report, "ANOMALY_REPORT_DIR", anomaly_dir):
+            return speed_figures.load_persistent_intervals()
+
     def test_scope_figure_keeps_each_vehicle_doppler_speed_separate(self):
         index = pd.date_range("2026-04-16 07:11:31", periods=5, freq="s")
         doppler_by_vehicle = {
@@ -95,6 +99,126 @@ class DopplerReportRevisionTests(unittest.TestCase):
                 self.assertFalse(any("异常" in label or "核查" in label for label in labels))
         finally:
             plt.close(figure)
+
+    def test_persistent_interval_loader_returns_fixed_empty_contract_for_missing_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result = self._load_persistent_intervals_from(Path(temp_dir))
+
+        self.assertEqual(result, {"主站": [], "从站1": [], "从站2": []})
+
+    def test_persistent_interval_loader_returns_fixed_empty_contract_for_zero_byte_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            anomaly_dir = Path(temp_dir)
+            (anomaly_dir / "环形道_正式运动段_全部异常段明细.csv").write_bytes(b"")
+
+            result = self._load_persistent_intervals_from(anomaly_dir)
+
+        self.assertEqual(result, {"主站": [], "从站1": [], "从站2": []})
+
+    def test_persistent_interval_loader_returns_fixed_empty_contract_for_header_only_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            anomaly_dir = Path(temp_dir)
+            pd.DataFrame(columns=["对象", "异常类型", "开始时间", "结束时间"]).to_csv(
+                anomaly_dir / "环形道_正式运动段_全部异常段明细.csv", index=False
+            )
+
+            result = self._load_persistent_intervals_from(anomaly_dir)
+
+        self.assertEqual(result, {"主站": [], "从站1": [], "从站2": []})
+
+    def test_persistent_interval_loader_rejects_missing_schema_with_path_and_columns(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            anomaly_dir = Path(temp_dir)
+            detail_path = anomaly_dir / "环形道_正式运动段_全部异常段明细.csv"
+            pd.DataFrame({"对象": ["主站"], "异常类型": ["持续异常段"]}).to_csv(detail_path, index=False)
+
+            with self.assertRaises(ValueError) as raised:
+                self._load_persistent_intervals_from(anomaly_dir)
+
+        message = str(raised.exception)
+        self.assertIn(str(detail_path), message)
+        self.assertIn("开始时间", message)
+        self.assertIn("结束时间", message)
+
+    def test_persistent_interval_loader_rejects_invalid_persistent_time_with_csv_row(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            anomaly_dir = Path(temp_dir)
+            detail_path = anomaly_dir / "环形道_正式运动段_全部异常段明细.csv"
+            pd.DataFrame(
+                [{"对象": "主站", "异常类型": "持续异常段", "开始时间": "bad-time", "结束时间": "2026-04-16 07:20:11"}]
+            ).to_csv(detail_path, index=False)
+
+            with self.assertRaises(ValueError) as raised:
+                self._load_persistent_intervals_from(anomaly_dir)
+
+        message = str(raised.exception)
+        self.assertIn(str(detail_path), message)
+        self.assertIn("CSV行号 2", message)
+        self.assertIn("主站", message)
+        self.assertIn("bad-time", message)
+
+    def test_persistent_interval_loader_rejects_reversed_interval_with_csv_row(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            anomaly_dir = Path(temp_dir)
+            detail_path = anomaly_dir / "环形道_正式运动段_全部异常段明细.csv"
+            pd.DataFrame(
+                [{"对象": "从站1", "异常类型": "持续异常段", "开始时间": "2026-04-16 07:20:12", "结束时间": "2026-04-16 07:20:11"}]
+            ).to_csv(detail_path, index=False)
+
+            with self.assertRaises(ValueError) as raised:
+                self._load_persistent_intervals_from(anomaly_dir)
+
+        message = str(raised.exception)
+        self.assertIn(str(detail_path), message)
+        self.assertIn("CSV行号 2", message)
+        self.assertIn("从站1", message)
+        self.assertIn("2026-04-16 07:20:12", message)
+        self.assertIn("2026-04-16 07:20:11", message)
+
+    def test_persistent_interval_loader_rejects_unknown_vehicle(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            anomaly_dir = Path(temp_dir)
+            detail_path = anomaly_dir / "环形道_正式运动段_全部异常段明细.csv"
+            pd.DataFrame(
+                [{"对象": "未知车", "异常类型": "持续异常段", "开始时间": "2026-04-16 07:20:00", "结束时间": "2026-04-16 07:20:11"}]
+            ).to_csv(detail_path, index=False)
+
+            with self.assertRaises(ValueError) as raised:
+                self._load_persistent_intervals_from(anomaly_dir)
+
+        message = str(raised.exception)
+        self.assertIn(str(detail_path), message)
+        self.assertIn("CSV行号 2", message)
+        self.assertIn("未知车", message)
+
+    def test_persistent_interval_loader_filters_short_rows_and_sorts_stably(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            anomaly_dir = Path(temp_dir)
+            detail_path = anomaly_dir / "环形道_正式运动段_全部异常段明细.csv"
+            pd.DataFrame(
+                [
+                    {"对象": "从站2", "异常类型": "持续异常段", "开始时间": "2026-04-16 07:30:00", "结束时间": "2026-04-16 07:30:12"},
+                    {"对象": "主站", "异常类型": "短时异常段", "开始时间": "ignored-bad-time", "结束时间": "ignored-bad-time"},
+                    {"对象": "主站", "异常类型": "持续异常段", "开始时间": "2026-04-16 07:20:00", "结束时间": "2026-04-16 07:20:11"},
+                    {"对象": "从站2", "异常类型": "持续异常段", "开始时间": "2026-04-16 07:25:00", "结束时间": "2026-04-16 07:25:11"},
+                    {"对象": "从站2", "异常类型": "持续异常段", "开始时间": "2026-04-16 07:30:00", "结束时间": "2026-04-16 07:30:11"},
+                ]
+            ).to_csv(detail_path, index=False)
+
+            result = self._load_persistent_intervals_from(anomaly_dir)
+
+        self.assertEqual(
+            result,
+            {
+                "主站": [(pd.Timestamp("2026-04-16 07:20:00"), pd.Timestamp("2026-04-16 07:20:11"))],
+                "从站1": [],
+                "从站2": [
+                    (pd.Timestamp("2026-04-16 07:25:00"), pd.Timestamp("2026-04-16 07:25:11")),
+                    (pd.Timestamp("2026-04-16 07:30:00"), pd.Timestamp("2026-04-16 07:30:12")),
+                    (pd.Timestamp("2026-04-16 07:30:00"), pd.Timestamp("2026-04-16 07:30:11")),
+                ],
+            },
+        )
 
 
 if __name__ == "__main__":
