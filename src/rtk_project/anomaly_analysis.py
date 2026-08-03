@@ -35,6 +35,8 @@ def detect_anomaly_segments(
     """Detect and summarize merged high-distance anomaly intervals."""
     if "distance_m" not in matched.columns:
         raise ValueError("matched must contain distance_m")
+    if not isinstance(matched.index, pd.DatetimeIndex) or matched.index.hasnans:
+        raise ValueError("matched index must be a NaT-free DatetimeIndex")
 
     ordered = matched.sort_index()
     distances = pd.to_numeric(ordered["distance_m"], errors="coerce")
