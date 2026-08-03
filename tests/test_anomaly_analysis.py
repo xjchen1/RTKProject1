@@ -1,6 +1,7 @@
 import unittest
 
 import pandas as pd
+import rtk_project.anomaly_analysis as anomaly_analysis
 
 from rtk_project.anomaly_analysis import (
     ANOMALY_COLUMNS,
@@ -102,6 +103,82 @@ class AnomalySegmentationTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "matched index must be a NaT-free DatetimeIndex"):
             detect_anomaly_segments("主站", with_nat)
+
+
+class AnomalySummaryTests(unittest.TestCase):
+    def setUp(self):
+        start = pd.Timestamp("2026-04-16 07:11:32")
+        persistent_start = pd.Timestamp("2026-04-16 07:20:00")
+        self.detail = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "异常类型": "短时异常段",
+                    "开始时间": start,
+                    "结束时间": start + pd.Timedelta(seconds=2),
+                    "区段历元数": 3,
+                    "距离Max_m": 8.0,
+                },
+                {
+                    "对象": "主站",
+                    "异常类型": "持续异常段",
+                    "开始时间": persistent_start,
+                    "结束时间": persistent_start + pd.Timedelta(seconds=11),
+                    "区段历元数": 12,
+                    "距离Max_m": 14.5,
+                },
+                {
+                    "对象": "从站2",
+                    "异常类型": "持续异常段",
+                    "开始时间": persistent_start - pd.Timedelta(minutes=1),
+                    "结束时间": persistent_start - pd.Timedelta(seconds=45),
+                    "区段历元数": 16,
+                    "距离Max_m": 11.0,
+                },
+            ]
+        )
+
+    def test_summarizes_short_and_persistent_segments_for_all_vehicles(self):
+        self.assertTrue(hasattr(anomaly_analysis, "summarize_anomaly_segments"))
+        summary = anomaly_analysis.summarize_anomaly_segments(self.detail)
+
+        self.assertEqual(summary["对象"].tolist(), ["主站", "从站1", "从站2"])
+        main = summary.set_index("对象").loc["主站"]
+        self.assertEqual(int(main["短时异常段数"]), 1)
+        self.assertEqual(int(main["持续异常段数"]), 1)
+        self.assertEqual(int(main["异常区段历元数"]), 15)
+        self.assertEqual(float(main["最大垂直股道距离_m"]), 14.5)
+
+        rover1 = summary.set_index("对象").loc["从站1"]
+        self.assertEqual(int(rover1["短时异常段数"]), 0)
+        self.assertEqual(int(rover1["持续异常段数"]), 0)
+        self.assertEqual(int(rover1["异常区段历元数"]), 0)
+        self.assertTrue(pd.isna(rover1["最大垂直股道距离_m"]))
+
+    def test_persistent_intervals_include_only_persistent_rows_and_all_vehicles(self):
+        self.assertTrue(hasattr(anomaly_analysis, "persistent_intervals_by_vehicle"))
+        intervals = anomaly_analysis.persistent_intervals_by_vehicle(self.detail)
+
+        self.assertEqual(list(intervals), ["主站", "从站1", "从站2"])
+        self.assertEqual(
+            intervals["主站"],
+            [
+                (
+                    pd.Timestamp("2026-04-16 07:20:00"),
+                    pd.Timestamp("2026-04-16 07:20:11"),
+                )
+            ],
+        )
+        self.assertEqual(intervals["从站1"], [])
+        self.assertEqual(
+            intervals["从站2"],
+            [
+                (
+                    pd.Timestamp("2026-04-16 07:19:00"),
+                    pd.Timestamp("2026-04-16 07:19:15"),
+                )
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -26,6 +26,12 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from rtk_project.anomaly_analysis import (  # noqa: E402
+    anomaly_mask,
+    detect_anomaly_segments,
+    persistent_intervals_by_vehicle,
+    summarize_anomaly_segments,
+)
 from rtk_project.map_validation import (  # noqa: E402
     MapPiece,
     filter_time_range,
@@ -57,6 +63,7 @@ BASELINE_1 = RESULT_DIR / "主站_从站1_全程_0700_0745_ON.dat"
 BASELINE_2 = RESULT_DIR / "主站_从站2_全程_0700_0745_ON.dat"
 
 REPORT_ROOT = ROOT / "outputs" / "环形道" / "reports"
+ANOMALY_REPORT_DIR = REPORT_ROOT / "anomaly_analysis"
 FORMAL_MAP_DIR = REPORT_ROOT / "formal_motion_map_validation"
 FORMAL_BASELINE_DIR = REPORT_ROOT / "formal_motion_baseline_validation"
 FORMAL_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_baseline_validation"
@@ -65,18 +72,7 @@ MAP_VALIDATION_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "map_valid
 REPORT_MD = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告.md"
 REPORT_DOCX = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告.docx"
 
-FOCUS_EXCLUSION_INTERVALS = {
-    "主站": [
-        ("2026-04-16 07:31:58", "2026-04-16 07:32:48"),
-    ],
-    "从站1": [],
-    "从站2": [
-        ("2026-04-16 07:31:54", "2026-04-16 07:32:15"),
-        ("2026-04-16 07:32:21", "2026-04-16 07:32:48"),
-        ("2026-04-16 07:44:37", "2026-04-16 07:44:55"),
-    ],
-}
-FOCUS_COLORS = {
+PERSISTENT_COLORS = {
     "主站": "#d62728",
     "从站1": "#2ca02c",
     "从站2": "#ff7f0e",
@@ -90,6 +86,7 @@ SPEED_STAGE_TARGETS = [
 
 def main() -> int:
     configure_matplotlib()
+    ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
     FORMAL_MAP_DIR.mkdir(parents=True, exist_ok=True)
     FORMAL_BASELINE_DIR.mkdir(parents=True, exist_ok=True)
     FORMAL_FIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -110,13 +107,6 @@ def main() -> int:
         "从站1": filter_time_range(fuse_baseline_with_base(full_rover_baselines["从站1"], full_base_trajectory), FULL_START, END),
         "从站2": filter_time_range(fuse_baseline_with_base(full_rover_baselines["从站2"], full_base_trajectory), FULL_START, END),
     }
-    speed_summary, projected_speed_summary, speed_stage_summary = build_speed_and_lap_outputs(
-        main_loop,
-        fixed_centerline_pieces,
-        full_period_trajectories,
-    )
-    plot_analysis_scope(main_loop, full_period_trajectories)
-
     formal_base_trajectory = filter_time_range(load_llh_solution(BASE_SINGLE_POS, status_filter="single"), START, END)
     formal_rover_baselines = {
         "从站1": filter_time_range(load_baseline_solution(BASELINE_1, status_filter="rtk"), START, END),
@@ -132,13 +122,28 @@ def main() -> int:
         for vehicle, trajectory in formal_trajectories.items()
     }
 
-    map_summary = build_formal_map_outputs(matched_by_vehicle, fixed_centerline_pieces)
-    focus_exclusion_summary, exclusion_detail, filtered_matched_by_vehicle = build_focus_exclusion_outputs(
+    focus_exclusion_summary, exclusion_detail, filtered_matched_by_vehicle, intervals_by_vehicle = build_anomaly_outputs(
         matched_by_vehicle,
         fixed_centerline_pieces,
     )
-    baseline_summary, baseline_validations = build_formal_baseline_outputs(matched_by_vehicle, formal_rover_baselines)
-    baseline_filtered_summary, baseline_filtered_validations = build_filtered_baseline_outputs(filtered_matched_by_vehicle, formal_rover_baselines)
+    speed_summary, projected_speed_summary, speed_stage_summary = build_speed_and_lap_outputs(
+        main_loop,
+        fixed_centerline_pieces,
+        full_period_trajectories,
+        intervals_by_vehicle,
+    )
+    plot_analysis_scope(main_loop, full_period_trajectories, intervals_by_vehicle)
+    map_summary = build_formal_map_outputs(matched_by_vehicle, fixed_centerline_pieces, intervals_by_vehicle)
+    baseline_summary, baseline_validations = build_formal_baseline_outputs(
+        matched_by_vehicle,
+        formal_rover_baselines,
+        intervals_by_vehicle,
+    )
+    baseline_filtered_summary, baseline_filtered_validations = build_filtered_baseline_outputs(
+        filtered_matched_by_vehicle,
+        formal_rover_baselines,
+        intervals_by_vehicle,
+    )
     en_residual_summary = build_baseline_component_residual_summary(baseline_validations, baseline_filtered_validations)
     mileage_summary = build_formal_mileage_diff_outputs(main_loop, matched_by_vehicle, formal_rover_baselines)
     mileage_filtered_summary = build_formal_mileage_diff_outputs(
@@ -148,11 +153,11 @@ def main() -> int:
         output_suffix="剔除后",
     )
     mileage_stage_summary = build_mileage_stage_outputs(speed_stage_summary)
-    plot_cumulative_mileage_diff_time(speed_stage_summary)
+    plot_cumulative_mileage_diff_time(speed_stage_summary, intervals_by_vehicle)
     plot_baseline_filter_improvement(baseline_summary, baseline_filtered_summary)
-    plot_formal_baseline_length(baseline_validations)
-    plot_formal_baseline_length_speed(baseline_validations)
-    plot_formal_baseline_en_residuals(baseline_validations)
+    plot_formal_baseline_length(baseline_validations, intervals_by_vehicle)
+    plot_formal_baseline_length_speed(baseline_validations, intervals_by_vehicle)
+    plot_formal_baseline_en_residuals(baseline_validations, intervals_by_vehicle)
     report = build_report(
         map_summary,
         focus_exclusion_summary,
@@ -166,6 +171,7 @@ def main() -> int:
         projected_speed_summary,
         speed_stage_summary,
         mileage_stage_summary,
+        intervals_by_vehicle,
     )
     REPORT_MD.write_text(report, encoding="utf-8")
     markdown_to_docx(REPORT_MD, REPORT_DOCX)
@@ -186,17 +192,32 @@ def write_csv(path: Path, df: pd.DataFrame) -> None:
     output_frame.to_csv(path, index=False, encoding="utf-8-sig")
 
 
-def focus_highlight_intervals(vehicles=None):
+def persistent_highlight_intervals(intervals_by_vehicle, vehicles=None):
     if vehicles is None:
         vehicles = ["主站", "从站1", "从站2"]
     intervals = []
     for vehicle in vehicles:
-        for start, end in FOCUS_EXCLUSION_INTERVALS.get(vehicle, []):
-            intervals.append((start, end, FOCUS_COLORS[vehicle], f"{vehicle}重点核查段"))
+        for start, end in intervals_by_vehicle.get(vehicle, []):
+            intervals.append((start, end, PERSISTENT_COLORS[vehicle], f"{vehicle}持续异常段"))
     return intervals
 
 
+def add_persistent_highlights(ax, intervals_by_vehicle, vehicles=None) -> None:
+    for start, end, color, label in persistent_highlight_intervals(intervals_by_vehicle, vehicles):
+        ax.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.12, label=label)
+
+
+def focus_highlight_intervals(vehicles=None):
+    """Compatibility path for legacy figure scripts using generated anomaly detail."""
+    detail_path = ANOMALY_REPORT_DIR / "环形道_正式运动段_全部异常段明细.csv"
+    if not detail_path.exists():
+        return []
+    detail = pd.read_csv(detail_path, parse_dates=["开始时间", "结束时间"])
+    return persistent_highlight_intervals(persistent_intervals_by_vehicle(detail), vehicles)
+
+
 def add_focus_highlights(ax, vehicles=None) -> None:
+    """Compatibility path for legacy figure scripts using generated anomaly detail."""
     for start, end, color, label in focus_highlight_intervals(vehicles):
         ax.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.12, label=label)
 
@@ -229,7 +250,7 @@ def build_fixed_centerline_pieces(loop):
     ]
 
 
-def build_formal_map_outputs(matched_by_vehicle, reference_track_pieces):
+def build_formal_map_outputs(matched_by_vehicle, reference_track_pieces, intervals_by_vehicle):
     """Write formal map-matching CSVs, figures and summary table."""
     summary_rows = []
     figure_dir = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_map_validation"
@@ -241,7 +262,7 @@ def build_formal_map_outputs(matched_by_vehicle, reference_track_pieces):
             matched_points,
             reference_track_pieces,
             figure_dir / f"{vehicle}_正式运动段_map_validation.png",
-            highlight_intervals=focus_highlight_intervals([vehicle]),
+            highlight_intervals=persistent_highlight_intervals(intervals_by_vehicle, [vehicle]),
         )
         summary_rows.append(summarize_map_errors(f"{vehicle} 正式运动段", matched_points))
     summary = pd.DataFrame(summary_rows)
@@ -249,171 +270,94 @@ def build_formal_map_outputs(matched_by_vehicle, reference_track_pieces):
     return summary
 
 
-def build_focus_exclusion_outputs(matched_by_vehicle, reference_track_pieces):
-    """Compare fixed-centerline map errors before and after physical-constraint filtering."""
-    rows = []
-    detail_rows = []
-    short_interval_rows = []
+def build_anomaly_outputs(matched_by_vehicle, reference_track_pieces):
+    """Detect, summarize, filter, and write all formal-motion anomaly outputs."""
+    ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    detected = [detect_anomaly_segments(vehicle, matched) for vehicle, matched in matched_by_vehicle.items()]
+    nonempty_detected = [vehicle_detail for vehicle_detail in detected if not vehicle_detail.empty]
+    detail = pd.concat(nonempty_detected, ignore_index=True) if nonempty_detected else detected[0].copy()
+    intervals_by_vehicle = persistent_intervals_by_vehicle(detail)
+    metric_rows = []
     filtered_by_vehicle = {}
     figure_dir = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_map_validation"
     figure_dir.mkdir(parents=True, exist_ok=True)
     for vehicle, matched in matched_by_vehicle.items():
-        detail_rows.extend(focus_interval_detail_rows(vehicle, matched))
-        focus_filtered = exclude_focus_intervals(vehicle, matched)
-        short_mask, short_rows = short_high_distance_mask(vehicle, focus_filtered)
-        filtered = focus_filtered[~short_mask].copy()
+        vehicle_detail = detail[detail["对象"] == vehicle]
+        persistent_detail = vehicle_detail[vehicle_detail["异常类型"] == "持续异常段"]
+        short_detail = vehicle_detail[vehicle_detail["异常类型"] == "短时异常段"]
+        persistent_mask = anomaly_mask(matched.index, persistent_detail)
+        short_mask = anomaly_mask(matched.index, short_detail)
+        remove_mask = anomaly_mask(matched.index, vehicle_detail)
+        persistent_filtered = matched[~persistent_mask].copy()
+        filtered = matched[~remove_mask].copy()
         filtered_by_vehicle[vehicle] = filtered
-        short_interval_rows.extend(short_rows)
-        write_csv(FORMAL_MAP_DIR / f"{vehicle}_正式运动段_剔除重点核查段_matched_points.csv", focus_filtered)
-        write_csv(FORMAL_MAP_DIR / f"{vehicle}_正式运动段_剔除重点及短时异常段_matched_points.csv", filtered)
+        write_csv(ANOMALY_REPORT_DIR / f"{vehicle}_正式运动段_剔除异常段_matched_points.csv", filtered)
         plot_map_validation(
-            f"{vehicle} 正式运动段剔除重点及短时异常段后固定轨道中心线匹配",
+            f"{vehicle} 正式运动段剔除异常段后固定轨道中心线匹配",
             filtered,
             reference_track_pieces,
             figure_dir / f"{vehicle}_正式运动段_剔除后_map_validation.png",
-            highlight_intervals=focus_highlight_intervals([vehicle]),
+            highlight_intervals=persistent_highlight_intervals(intervals_by_vehicle, [vehicle]),
         )
 
         full_summary = summarize_map_errors(f"{vehicle} 固定中心线全量", matched)
-        focus_summary = summarize_map_errors(f"{vehicle} 固定中心线剔除重点核查段", focus_filtered)
-        filtered_summary = summarize_map_errors(f"{vehicle} 固定中心线剔除重点及短时异常段", filtered)
-        focus_excluded_epochs = int(len(matched) - len(focus_filtered))
+        persistent_summary = summarize_map_errors(f"{vehicle} 固定中心线剔除持续异常段", persistent_filtered)
+        filtered_summary = summarize_map_errors(f"{vehicle} 固定中心线剔除全部异常段", filtered)
+        persistent_excluded_epochs = int(persistent_mask.sum())
         short_excluded_epochs = int(short_mask.sum())
-        excluded_epochs = focus_excluded_epochs + short_excluded_epochs
-        rows.append(
+        excluded_epochs = int(remove_mask.sum())
+        metric_rows.append(
             {
                 "对象": vehicle,
                 "全量历元数": int(full_summary["epochs"]),
-                "重点核查段剔除历元数": focus_excluded_epochs,
+                "重点核查段剔除历元数": persistent_excluded_epochs,
                 "短时异常剔除历元数": short_excluded_epochs,
                 "剔除历元数": excluded_epochs,
                 "保留历元数": int(filtered_summary["epochs"]),
                 "保留比例_%": float(filtered_summary["epochs"] / full_summary["epochs"] * 100.0),
                 "全量Mean_m": full_summary["mean_m"],
-                "仅剔除重点段Mean_m": focus_summary["mean_m"],
+                "仅剔除重点段Mean_m": persistent_summary["mean_m"],
                 "剔除后Mean_m": filtered_summary["mean_m"],
                 "Mean变化_m": filtered_summary["mean_m"] - full_summary["mean_m"],
                 "全量RMSE_m": full_summary["rmse_m"],
-                "仅剔除重点段RMSE_m": focus_summary["rmse_m"],
+                "仅剔除重点段RMSE_m": persistent_summary["rmse_m"],
                 "剔除后RMSE_m": filtered_summary["rmse_m"],
                 "RMSE变化_m": filtered_summary["rmse_m"] - full_summary["rmse_m"],
                 "全量P95_m": full_summary["p95_m"],
-                "仅剔除重点段P95_m": focus_summary["p95_m"],
+                "仅剔除重点段P95_m": persistent_summary["p95_m"],
                 "剔除后P95_m": filtered_summary["p95_m"],
                 "P95变化_m": filtered_summary["p95_m"] - full_summary["p95_m"],
                 "全量Max_m": full_summary["max_m"],
-                "仅剔除重点段Max_m": focus_summary["max_m"],
+                "仅剔除重点段Max_m": persistent_summary["max_m"],
                 "剔除后Max_m": filtered_summary["max_m"],
                 "Max变化_m": filtered_summary["max_m"] - full_summary["max_m"],
-                "剔除时间段": focus_interval_text(vehicle),
+                "剔除时间段": persistent_interval_text(vehicle, intervals_by_vehicle),
                 "短时异常规则": "剔除垂直股道距离 > 5 m；相邻超限间隔 <= 3 s 合并；合并后持续时间 <= 10 s 的剩余异常段",
             }
         )
-    summary = pd.DataFrame(rows)
-    summary.to_csv(
-        FORMAL_MAP_DIR / "环形道_正式运动段_fixed_centerline_focus_exclusion_summary.csv",
-        index=False,
-        encoding="utf-8-sig",
-    )
-    pd.DataFrame(short_interval_rows).to_csv(
-        FORMAL_MAP_DIR / "环形道_正式运动段_fixed_centerline_short_anomaly_intervals.csv",
-        index=False,
-        encoding="utf-8-sig",
-    )
-    detail = pd.DataFrame(detail_rows + short_interval_rows)
+    summary = summarize_anomaly_segments(detail).merge(pd.DataFrame(metric_rows), on="对象", how="left")
     detail.to_csv(
-        FORMAL_MAP_DIR / "环形道_正式运动段_fixed_centerline_exclusion_detail.csv",
+        ANOMALY_REPORT_DIR / "环形道_正式运动段_全部异常段明细.csv",
+        index=False,
+        encoding="utf-8-sig",
+    )
+    summary.to_csv(
+        ANOMALY_REPORT_DIR / "环形道_正式运动段_异常段汇总.csv",
         index=False,
         encoding="utf-8-sig",
     )
     plot_focus_exclusion_improvement(summary)
-    return summary, detail, filtered_by_vehicle
+    return summary, detail, filtered_by_vehicle, intervals_by_vehicle
 
 
-def focus_interval_detail_rows(vehicle: str, matched: pd.DataFrame) -> list[dict]:
-    rows = []
-    for start, end in FOCUS_EXCLUSION_INTERVALS.get(vehicle, []):
-        start_ts = pd.Timestamp(start)
-        end_ts = pd.Timestamp(end)
-        segment = matched[(matched.index >= start_ts) & (matched.index <= end_ts)]
-        if segment.empty:
-            continue
-        rows.append(
-            {
-                "对象": vehicle,
-                "剔除类型": "重点核查段",
-                "开始时间": start_ts.strftime("%Y-%m-%d %H:%M:%S"),
-                "结束时间": end_ts.strftime("%Y-%m-%d %H:%M:%S"),
-                "历元数": int(len(segment)),
-                "持续时间_s": float((end_ts - start_ts).total_seconds()),
-                "距离均值_m": float(segment["distance_m"].mean()),
-                "距离Max_m": float(segment["distance_m"].max()),
-                "依据": "垂直股道距离 > 5 m；相邻超限间隔 <= 3 s 合并；合并后持续时间 > 10 s",
-            }
-        )
-    return rows
-
-
-def exclude_focus_intervals(vehicle: str, matched: pd.DataFrame) -> pd.DataFrame:
-    keep = pd.Series(True, index=matched.index)
-    for start, end in FOCUS_EXCLUSION_INTERVALS.get(vehicle, []):
-        keep &= ~((matched.index >= pd.Timestamp(start)) & (matched.index <= pd.Timestamp(end)))
-    return matched[keep].copy()
-
-
-def short_high_distance_mask(vehicle: str, matched: pd.DataFrame) -> tuple[pd.Series, list[dict]]:
-    """Mark short high-distance bursts that violate rail-motion continuity."""
-    remove = pd.Series(False, index=matched.index)
-    rows = []
-    high_distance = matched["distance_m"] > 5.0
-    start = None
-    prev = None
-    run_index = []
-
-    def emit(run_start, run_end, indexes):
-        if not indexes:
-            return
-        duration_s = (run_end - run_start).total_seconds()
-        if duration_s > 10.0:
-            return
-        remove.loc[indexes] = True
-        run = matched.loc[indexes]
-        rows.append(
-            {
-                "对象": vehicle,
-                "剔除类型": "短时异常段",
-                "开始时间": run_start.strftime("%Y-%m-%d %H:%M:%S"),
-                "结束时间": run_end.strftime("%Y-%m-%d %H:%M:%S"),
-                "历元数": int(len(run)),
-                "持续时间_s": float(duration_s),
-                "距离均值_m": float(run["distance_m"].mean()),
-                "距离Max_m": float(run["distance_m"].max()),
-                "依据": "垂直股道距离 > 5 m；相邻超限间隔 <= 3 s 合并；合并后持续时间 <= 10 s",
-            }
-        )
-
-    for timestamp, is_high in high_distance.items():
-        if is_high:
-            if start is None or (prev is not None and (timestamp - prev).total_seconds() > 3.0):
-                emit(start, prev, run_index)
-                start = timestamp
-                run_index = []
-            run_index.append(timestamp)
-            prev = timestamp
-        else:
-            emit(start, prev, run_index)
-            start = None
-            prev = None
-            run_index = []
-    emit(start, prev, run_index)
-    return remove, rows
-
-
-def focus_interval_text(vehicle: str) -> str:
-    intervals = FOCUS_EXCLUSION_INTERVALS.get(vehicle, [])
+def persistent_interval_text(vehicle: str, intervals_by_vehicle) -> str:
+    intervals = intervals_by_vehicle.get(vehicle, [])
     if not intervals:
         return "无"
-    return "; ".join(f"{start} 至 {end}" for start, end in intervals)
+    return "; ".join(
+        f"{pd.Timestamp(start).strftime('%Y-%m-%d %H:%M:%S')} 至 {pd.Timestamp(end).strftime('%Y-%m-%d %H:%M:%S')}"
+        for start, end in intervals
+    )
 
 
 def plot_focus_exclusion_improvement(summary: pd.DataFrame) -> None:
@@ -449,7 +393,7 @@ def plot_focus_exclusion_improvement(summary: pd.DataFrame) -> None:
     plt.close(fig)
 
 
-def build_speed_and_lap_outputs(loop, reference_track_pieces, trajectories):
+def build_speed_and_lap_outputs(loop, reference_track_pieces, trajectories, intervals_by_vehicle):
     """Generate speed time series and speed-stage rows.
 
     速度图保留 `FULL_START` 之后的数据，用来展示准备段和起跑判定；正式误差统计
@@ -483,12 +427,12 @@ def build_speed_and_lap_outputs(loop, reference_track_pieces, trajectories):
     projected_summary.to_csv(MAP_VALIDATION_DIR / "环形道_三车电子地图投影后速度统计.csv", index=False, encoding="utf-8-sig")
     lap_summary.to_csv(MAP_VALIDATION_DIR / "环形道_三车每圈开始时刻_准备段结束起算.csv", index=False, encoding="utf-8-sig")
     speed_stage_summary.to_csv(MAP_VALIDATION_DIR / "环形道_三车速度档统计_准备段结束起算.csv", index=False, encoding="utf-8-sig")
-    plot_raw_speed(raw_speed_by_vehicle, speed_stage_summary)
-    plot_projected_speed(projected_speed_by_vehicle, speed_stage_summary)
+    plot_raw_speed(raw_speed_by_vehicle, speed_stage_summary, intervals_by_vehicle)
+    plot_projected_speed(projected_speed_by_vehicle, speed_stage_summary, intervals_by_vehicle)
     return raw_summary, projected_summary, speed_stage_summary
 
 
-def plot_analysis_scope(loop, trajectories) -> None:
+def plot_analysis_scope(loop, trajectories, intervals_by_vehicle) -> None:
     """Show preparation segment, formal segment and common mileage zero in one figure."""
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
     fig, axes = plt.subplots(2, 1, figsize=(15, 9), gridspec_kw={"height_ratios": [1.35, 1.0]})
@@ -505,7 +449,7 @@ def plot_analysis_scope(loop, trajectories) -> None:
     axes[0].axvspan(prep_start, prep_end, color="#808080", alpha=0.20, label="共同静止准备段")
     axes[0].axvspan(formal_start, formal_end, color="#4c78a8", alpha=0.10, label="正式分析时段")
     axes[0].axvline(formal_start, color="black", lw=1.2, label="沿线相对位置零点时刻")
-    add_focus_highlights(axes[0])
+    add_persistent_highlights(axes[0], intervals_by_vehicle)
     axes[0].set_title("实验时段划分：准备段、正式分析时段与零点时刻")
     axes[0].set_ylabel("Speed (km/h)")
     axes[0].grid(True, alpha=0.25)
@@ -685,7 +629,7 @@ def compute_lap_rows(vehicle, trajectory, loop):
     return rows
 
 
-def plot_raw_speed(raw_series, speed_stage_summary):
+def plot_raw_speed(raw_series, speed_stage_summary, intervals_by_vehicle):
     fig, axes = plt.subplots(2, 1, figsize=(15, 8), sharex=True, gridspec_kw={"height_ratios": [2.2, 1.0]})
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
     for vehicle, data in raw_series.items():
@@ -693,7 +637,7 @@ def plot_raw_speed(raw_series, speed_stage_summary):
         smooth = speed.rolling(5, center=True, min_periods=1).median()
         axes[0].plot(data.index, speed, lw=1.0, color=colors[vehicle], label=f"{vehicle} 速度")
         axes[1].plot(data.index, speed - smooth, lw=0.7, color=colors[vehicle], alpha=0.9, label=f"{vehicle} 原始-平滑")
-    decorate_speed_axes(axes, speed_stage_summary)
+    decorate_speed_axes(axes, speed_stage_summary, intervals_by_vehicle)
     axes[0].set_title("环形道三车速度随时间变化（准备段结束起算）")
     axes[0].set_ylabel("Speed (km/h)")
     axes[1].set_title("速度短时波动（原始速度 - 5历元滑动中值）")
@@ -706,7 +650,7 @@ def plot_raw_speed(raw_series, speed_stage_summary):
     plt.close(fig)
 
 
-def plot_projected_speed(projected_series, speed_stage_summary):
+def plot_projected_speed(projected_series, speed_stage_summary, intervals_by_vehicle):
     fig, axes = plt.subplots(3, 1, figsize=(15, 10), sharex=True)
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
     for ax, vehicle in zip(axes, ["主站", "从站1", "从站2"]):
@@ -716,20 +660,20 @@ def plot_projected_speed(projected_series, speed_stage_summary):
         ax.set_title(f"{vehicle} 固定轨道中心线投影后速度随时间变化（准备段结束起算）")
         ax.set_ylabel("Speed (km/h)")
         dedupe_axis_legend(ax, loc="upper right")
-    decorate_speed_axes(axes, speed_stage_summary)
+    decorate_speed_axes(axes, speed_stage_summary, intervals_by_vehicle)
     axes[-1].set_xlabel("Time (GPST)")
     fig.tight_layout()
     fig.savefig(MAP_VALIDATION_FIG_DIR / "环形道_三车电子地图投影后速度随时间变化_准备段结束起算.png", dpi=180)
     plt.close(fig)
 
 
-def decorate_speed_axes(axes, speed_stage_summary):
+def decorate_speed_axes(axes, speed_stage_summary, intervals_by_vehicle):
     prep_start = pd.Timestamp(PREP_START)
     prep_end = pd.Timestamp(PREP_END)
     start = pd.Timestamp(START)
     for ax in axes:
         ax.axvspan(prep_start, prep_end, color="#808080", alpha=0.16, label="共同静止准备段")
-        add_focus_highlights(ax)
+        add_persistent_highlights(ax, intervals_by_vehicle)
         ax.axvline(start, color="black", lw=1.1)
         ax.grid(True, alpha=0.25)
     for _, row in speed_stage_summary.iloc[1:].iterrows():
@@ -740,7 +684,7 @@ def decorate_speed_axes(axes, speed_stage_summary):
             ax.text(t, ymax, f"{int(row['目标速度_kmh'])} km/h档开始", rotation=90, va="top", ha="right", fontsize=8, color="#505050")
 
 
-def build_formal_baseline_outputs(matched, baselines):
+def build_formal_baseline_outputs(matched, baselines, intervals_by_vehicle):
     """Write formal moving-base baseline validation outputs."""
     summary_rows = []
     validation_by_rover = {}
@@ -757,7 +701,7 @@ def build_formal_baseline_outputs(matched, baselines):
             f"主站-{rover} 正式运动段",
             validation,
             FORMAL_FIG_DIR / f"主站_{rover}_正式运动段基线地图验证.png",
-            highlight_intervals=focus_highlight_intervals(["主站", rover]),
+            highlight_intervals=persistent_highlight_intervals(intervals_by_vehicle, ["主站", rover]),
         )
         summary_rows.append(summarize_horizontal_baseline_errors(f"主站-{rover}", validation))
     summary = pd.DataFrame(summary_rows)
@@ -765,7 +709,7 @@ def build_formal_baseline_outputs(matched, baselines):
     return summary, validation_by_rover
 
 
-def build_filtered_baseline_outputs(filtered_matched, baselines):
+def build_filtered_baseline_outputs(filtered_matched, baselines, intervals_by_vehicle):
     """Write baseline validation outputs after map-quality exclusion."""
     summary_rows = []
     validation_by_rover = {}
@@ -782,7 +726,7 @@ def build_filtered_baseline_outputs(filtered_matched, baselines):
             f"主站-{rover} 正式运动段剔除后",
             validation,
             FORMAL_FIG_DIR / f"主站_{rover}_正式运动段_剔除后基线地图验证.png",
-            highlight_intervals=focus_highlight_intervals(["主站", rover]),
+            highlight_intervals=persistent_highlight_intervals(intervals_by_vehicle, ["主站", rover]),
         )
         summary_rows.append(summarize_horizontal_baseline_errors(f"主站-{rover} 剔除后", validation))
     summary = pd.DataFrame(summary_rows)
@@ -979,13 +923,13 @@ def build_mileage_stage_outputs(speed_stage_summary: pd.DataFrame) -> pd.DataFra
     return summary
 
 
-def plot_cumulative_mileage_diff_time(speed_stage_summary: pd.DataFrame) -> None:
+def plot_cumulative_mileage_diff_time(speed_stage_summary: pd.DataFrame, intervals_by_vehicle) -> None:
     fig, axes = plt.subplots(2, 1, figsize=(15, 7.5), sharex=True)
     plot_specs = [("从站1", "主站-从站1", "#0057b8"), ("从站2", "主站-从站2", "#ff7f0e")]
     for ax, (rover, label, color) in zip(axes, plot_specs):
         detail = load_mileage_diff_detail(rover)
         ax.plot(detail.index, detail["signed_mileage_diff_m"], color=color, lw=1.05, label="有符号累计里程差")
-        add_focus_highlights(ax, ["主站", rover])
+        add_persistent_highlights(ax, intervals_by_vehicle, ["主站", rover])
         for _, stage in speed_stage_summary.iloc[1:].iterrows():
             t = pd.Timestamp(stage["开始时间"])
             ax.axvline(t, color="#606060", lw=0.9, ls="--", alpha=0.75)
@@ -1017,7 +961,7 @@ def unwrap_station_from_common_zero(station: np.ndarray, common_zero_station: fl
     return initial_offset_m + np.concatenate([[0.0], np.cumsum(station_delta_m)])
 
 
-def plot_formal_baseline_length(validations) -> None:
+def plot_formal_baseline_length(validations, intervals_by_vehicle) -> None:
     fig, axes = plt.subplots(4, 1, figsize=(15, 11), sharex=True, gridspec_kw={"height_ratios": [2.0, 1.0, 2.0, 1.0]})
     for i, rover in enumerate(["从站1", "从站2"]):
         validation = validations[rover]
@@ -1025,14 +969,14 @@ def plot_formal_baseline_length(validations) -> None:
         ax_err = axes[i * 2 + 1]
         ax_len.plot(validation.index, validation["ref_horizontal_length_m"], color="#ff7f0e", lw=1.05, ls="--", alpha=0.85, label="地图参考水平长度")
         ax_len.plot(validation.index, validation["solved_horizontal_length_m"], color="#0057b8", lw=1.25, alpha=0.95, label="RTK解算水平基线长度")
-        add_focus_highlights(ax_len, ["主站", rover])
+        add_persistent_highlights(ax_len, intervals_by_vehicle, ["主站", rover])
         ax_len.set_title(f"主站-{rover} 正式运动段基线长度随时间变化")
         ax_len.set_ylabel("Length (m)")
         ax_len.grid(True, alpha=0.25)
         dedupe_axis_legend(ax_len, loc="upper right")
         diff = validation["solved_horizontal_length_m"] - validation["ref_horizontal_length_m"]
         ax_err.plot(validation.index, diff, color="#2ca02c", lw=0.9, label="长度差值：RTK - 电子地图")
-        add_focus_highlights(ax_err, ["主站", rover])
+        add_persistent_highlights(ax_err, intervals_by_vehicle, ["主站", rover])
         ax_err.axhline(0.0, color="black", lw=0.8)
         ax_err.axhline(diff.mean(), color="#d62728", lw=1.0, ls="--", label=f"均值 {diff.mean():.3f} m")
         ax_err.set_ylabel("Diff (m)")
@@ -1050,7 +994,7 @@ def load_speed_series(vehicle: str) -> pd.DataFrame:
     return speed.set_index("time").sort_index()
 
 
-def plot_formal_baseline_length_speed(validations) -> None:
+def plot_formal_baseline_length_speed(validations, intervals_by_vehicle) -> None:
     speed_by_vehicle = {vehicle: load_speed_series(vehicle) for vehicle in ["主站", "从站1", "从站2"]}
     fig, axes = plt.subplots(2, 1, figsize=(15, 8.5), sharex=True)
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
@@ -1058,7 +1002,7 @@ def plot_formal_baseline_length_speed(validations) -> None:
         validation = validations[rover]
         ax.plot(validation.index, validation["solved_horizontal_length_m"], color="#222222", lw=1.1, label="RTK水平基线长度")
         ax.plot(validation.index, validation["ref_horizontal_length_m"], color="#d62728", lw=1.0, ls="--", label="地图参考水平长度")
-        add_focus_highlights(ax, ["主站", rover])
+        add_persistent_highlights(ax, intervals_by_vehicle, ["主站", rover])
         ax.set_title(f"主站-{rover} 正式运动段基线长度与速度随时间变化")
         ax.set_ylabel("Length (m)")
         ax.grid(True, alpha=0.25)
@@ -1084,13 +1028,13 @@ def plot_formal_baseline_length_speed(validations) -> None:
     plt.close(fig)
 
 
-def plot_formal_baseline_en_residuals(validations) -> None:
+def plot_formal_baseline_en_residuals(validations, intervals_by_vehicle) -> None:
     fig, axes = plt.subplots(2, 1, figsize=(15, 8), sharex=True)
     for ax, rover in zip(axes, ["从站1", "从站2"]):
         validation = validations[rover]
         ax.plot(validation.index, validation["delta_e_m"], color="#0057b8", lw=0.9, label="E残差：RTK - 地图参考")
         ax.plot(validation.index, validation["delta_n_m"], color="#ff7f0e", lw=0.9, label="N残差：RTK - 地图参考")
-        add_focus_highlights(ax, ["主站", rover])
+        add_persistent_highlights(ax, intervals_by_vehicle, ["主站", rover])
         ax.axhline(0.0, color="black", lw=0.8)
         ax.axhline(validation["delta_e_m"].mean(), color="#0057b8", lw=0.9, ls="--", alpha=0.8, label=f"E均值 {validation['delta_e_m'].mean():.3f} m")
         ax.axhline(validation["delta_n_m"].mean(), color="#ff7f0e", lw=0.9, ls="--", alpha=0.8, label=f"N均值 {validation['delta_n_m'].mean():.3f} m")
@@ -1147,6 +1091,7 @@ def build_report(
     projected_speed_summary,
     speed_stage_summary,
     mileage_stage_summary,
+    intervals_by_vehicle,
 ) -> str:
     main = row_by_label(map_summary, "主站 正式运动段")
     rover1 = row_by_label(map_summary, "从站1 正式运动段")
@@ -1162,6 +1107,10 @@ def build_report(
     f_main = focus_exclusion_summary[focus_exclusion_summary["对象"] == "主站"].iloc[0]
     f_rover1 = focus_exclusion_summary[focus_exclusion_summary["对象"] == "从站1"].iloc[0]
     f_rover2 = focus_exclusion_summary[focus_exclusion_summary["对象"] == "从站2"].iloc[0]
+    persistent_descriptions = "；".join(
+        f"{vehicle} {persistent_interval_text(vehicle, intervals_by_vehicle)}"
+        for vehicle in ["主站", "从站1", "从站2"]
+    )
 
     return "\n".join(
         [
@@ -1205,7 +1154,7 @@ def build_report(
                 exclusion_overview_rows(focus_exclusion_summary, exclusion_detail),
             ),
             "",
-            "下表列出全部重点核查段和每车最严重的短时异常段。完整短时异常明细见 `环形道_正式运动段_fixed_centerline_exclusion_detail.csv`。",
+            "下表列出全部重点核查段和每车最严重的短时异常段。完整异常明细见 `anomaly_analysis/环形道_正式运动段_全部异常段明细.csv`。",
             "",
             table(
                 ["对象", "类型", "开始时间", "结束时间", "历元数", "持续(s)", "垂直股道距离Mean(m)", "垂直股道距离Max(m)", "依据"],
@@ -1277,7 +1226,7 @@ def build_report(
             "",
             "![主站正式运动段地图匹配](../figures/formal_motion_map_validation/主站_正式运动段_map_validation.png)",
             "",
-            f"图表结论：主站全量正式运动段地图匹配 Mean 为 {f3(main['mean_m'])} m、RMSE 为 {f3(main['rmse_m'])} m、P95 为 {f3(main['p95_m'])} m；图中 07:31:58 至 07:32:48 的重点核查段对应距离残差持续抬升，是主站全量统计尾部偏大的主要来源之一。",
+            f"图表结论：主站全量正式运动段地图匹配 Mean 为 {f3(main['mean_m'])} m、RMSE 为 {f3(main['rmse_m'])} m、P95 为 {f3(main['p95_m'])} m；图中自动检测的持续异常段对应距离残差持续抬升，是主站全量统计尾部偏大的主要来源之一。",
             "",
             "![从站1正式运动段地图匹配](../figures/formal_motion_map_validation/从站1_正式运动段_map_validation.png)",
             "",
@@ -1287,7 +1236,7 @@ def build_report(
             "",
             f"图表结论：从站2全量正式运动段地图匹配 Mean 为 {f3(rover2['mean_m'])} m、RMSE 为 {f3(rover2['rmse_m'])} m、P95 为 {f3(rover2['p95_m'])} m，Max 达 {f3(rover2['max_m'])} m；图中重点核查段和少量短时尖峰说明从站2存在更明显的局部偏离，需要结合 RTK 状态和地图投影结果回查。",
             "",
-            "按轨道车辆运动连续性约束，本报告采用两层剔除规则。第一层剔除 d_perp > 5 m、按相邻间隔不超过 3 s 合并后持续时间超过 10 s 的重点核查段：主站 2026-04-16 07:31:58 至 07:32:48；从站2 2026-04-16 07:31:54 至 07:32:15、07:32:21 至 07:32:48、07:44:37 至 07:44:55；从站1无重点核查段。第二层剔除剩余 d_perp > 5 m 且连续异常持续时间不超过 10 s 的短时异常段。",
+            f"按轨道车辆运动连续性约束，本报告采用两层剔除规则。第一层剔除 d_perp > 5 m、按相邻间隔不超过 3 s 合并后持续时间超过 10 s 的重点核查段：{persistent_descriptions}。第二层剔除同一次检测中持续时间不超过 10 s 的短时异常段。",
             "",
             table(
                 ["对象", "全量历元", "重点剔除", "短时剔除", "单车有效历元保留比例", "全量Mean(m)", "剔除后Mean(m)", "全量RMSE(m)", "剔除后RMSE(m)", "全量P95(m)", "剔除后P95(m)", "剔除后Max(m)"],
@@ -1488,16 +1437,16 @@ def exclusion_overview_rows(focus_exclusion_summary, exclusion_detail):
     for vehicle in ["主站", "从站1", "从站2"]:
         summary = focus_exclusion_summary[focus_exclusion_summary["对象"] == vehicle].iloc[0]
         vehicle_detail = exclusion_detail[exclusion_detail["对象"] == vehicle]
-        focus = vehicle_detail[vehicle_detail["剔除类型"] == "重点核查段"]
-        short = vehicle_detail[vehicle_detail["剔除类型"] == "短时异常段"]
+        focus = vehicle_detail[vehicle_detail["异常类型"] == "持续异常段"]
+        short = vehicle_detail[vehicle_detail["异常类型"] == "短时异常段"]
         rows.append(
             [
                 vehicle,
                 str(int(len(focus))),
-                str(int(focus["历元数"].sum())) if len(focus) else "0",
+                str(int(focus["区段历元数"].sum())) if len(focus) else "0",
                 f3_or_dash(focus["距离Max_m"].max() if len(focus) else np.nan),
                 str(int(len(short))),
-                str(int(short["历元数"].sum())) if len(short) else "0",
+                str(int(short["区段历元数"].sum())) if len(short) else "0",
                 f3_or_dash(short["距离Max_m"].max() if len(short) else np.nan),
                 str(int(summary["剔除历元数"])),
                 f2(summary["保留比例_%"]),
@@ -1508,26 +1457,27 @@ def exclusion_overview_rows(focus_exclusion_summary, exclusion_detail):
 
 def key_exclusion_rows(exclusion_detail):
     rows = []
-    focus = exclusion_detail[exclusion_detail["剔除类型"] == "重点核查段"]
-    short = exclusion_detail[exclusion_detail["剔除类型"] == "短时异常段"]
+    focus = exclusion_detail[exclusion_detail["异常类型"] == "持续异常段"]
+    short = exclusion_detail[exclusion_detail["异常类型"] == "短时异常段"]
     selected = [focus]
     for vehicle in ["主站", "从站1", "从站2"]:
         vehicle_short = short[short["对象"] == vehicle].sort_values("距离Max_m", ascending=False).head(2)
         selected.append(vehicle_short)
     table_data = pd.concat(selected, ignore_index=True) if selected else pd.DataFrame()
-    table_data = table_data.sort_values(["对象", "剔除类型", "开始时间"])
+    table_data = table_data.sort_values(["对象", "异常类型", "开始时间"])
     for _, row in table_data.iterrows():
         rows.append(
             [
                 str(row["对象"]),
-                str(row["剔除类型"]),
+                str(row["异常类型"]),
                 pd.Timestamp(row["开始时间"]).strftime("%H:%M:%S"),
                 pd.Timestamp(row["结束时间"]).strftime("%H:%M:%S"),
-                str(int(row["历元数"])),
+                str(int(row["区段历元数"])),
                 f3(row["持续时间_s"]),
                 f3(row["距离均值_m"]),
                 f3(row["距离Max_m"]),
-                str(row["依据"]),
+                "d_perp > 5 m；相邻超限间隔 <= 3 s 合并；合并后持续时间 "
+                + ("> 10 s" if row["异常类型"] == "持续异常段" else "<= 10 s"),
             ]
         )
     return rows
@@ -1549,14 +1499,6 @@ def en_residual_rows(en_residual_summary):
             ]
         )
     return rows
-
-
-def data_quality_rows():
-    return [
-        ["主站", focus_interval_text("主站"), "垂直股道距离 > 5 m 且连续异常持续时间不超过 10 s"],
-        ["从站1", focus_interval_text("从站1"), "垂直股道距离 > 5 m 且连续异常持续时间不超过 10 s"],
-        ["从站2", focus_interval_text("从站2"), "垂直股道距离 > 5 m 且连续异常持续时间不超过 10 s"],
-    ]
 
 
 def focus_exclusion_rows(focus_exclusion_summary):

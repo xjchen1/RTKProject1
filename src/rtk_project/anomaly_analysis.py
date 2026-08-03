@@ -26,6 +26,15 @@ ANOMALY_COLUMNS = [
     "距离Max_m",
 ]
 
+VEHICLES = ["主站", "从站1", "从站2"]
+ANOMALY_SUMMARY_COLUMNS = [
+    "对象",
+    "短时异常段数",
+    "持续异常段数",
+    "异常区段历元数",
+    "最大垂直股道距离_m",
+]
+
 
 def detect_anomaly_segments(
     vehicle: str,
@@ -86,3 +95,37 @@ def anomaly_mask(index: pd.Index, segments: pd.DataFrame) -> pd.Series:
         end = pd.Timestamp(row["结束时间"])
         mask.loc[(timestamps >= start) & (timestamps <= end)] = True
     return mask
+
+
+def summarize_anomaly_segments(detail: pd.DataFrame) -> pd.DataFrame:
+    """Summarize detected anomaly intervals for every experiment vehicle."""
+    rows = []
+    for vehicle in VEHICLES:
+        vehicle_detail = detail[detail["对象"] == vehicle]
+        rows.append(
+            {
+                "对象": vehicle,
+                "短时异常段数": int((vehicle_detail["异常类型"] == "短时异常段").sum()),
+                "持续异常段数": int((vehicle_detail["异常类型"] == "持续异常段").sum()),
+                "异常区段历元数": int(vehicle_detail["区段历元数"].sum()),
+                "最大垂直股道距离_m": float(vehicle_detail["距离Max_m"].max()),
+            }
+        )
+    return pd.DataFrame(rows, columns=ANOMALY_SUMMARY_COLUMNS)
+
+
+def persistent_intervals_by_vehicle(
+    detail: pd.DataFrame,
+) -> dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]]:
+    """Return ordered persistent anomaly intervals for every experiment vehicle."""
+    intervals = {vehicle: [] for vehicle in VEHICLES}
+    persistent = detail[detail["异常类型"] == "持续异常段"].sort_values(
+        ["对象", "开始时间", "结束时间"]
+    )
+    for _, row in persistent.iterrows():
+        vehicle = row["对象"]
+        if vehicle in intervals:
+            intervals[vehicle].append(
+                (pd.Timestamp(row["开始时间"]), pd.Timestamp(row["结束时间"]))
+            )
+    return intervals

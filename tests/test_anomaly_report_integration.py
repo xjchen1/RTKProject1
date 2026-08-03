@@ -1,0 +1,107 @@
+import importlib
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+
+
+class AnomalyReportIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.project_root = Path(__file__).resolve().parents[1]
+        cls.source = (cls.project_root / "generate_环形道_formal_motion_report.py").read_text(encoding="utf-8")
+
+    def test_report_uses_detected_anomalies_without_manual_interval_identifier(self):
+        self.assertNotIn("FOCUS_EXCLUSION_INTERVALS", self.source)
+        self.assertIn("detect_anomaly_segments", self.source)
+        self.assertIn("detect_anomaly_segments(", self.source)
+
+    def test_anomaly_outputs_have_a_dedicated_report_directory(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+
+        self.assertEqual(report.ANOMALY_REPORT_DIR, report.REPORT_ROOT / "anomaly_analysis")
+
+    def test_persistent_highlights_are_derived_from_supplied_intervals(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        self.assertTrue(hasattr(report, "persistent_highlight_intervals"))
+        intervals_by_vehicle = {
+            "主站": [(pd.Timestamp("2026-04-16 07:20:00"), pd.Timestamp("2026-04-16 07:20:11"))],
+            "从站1": [],
+            "从站2": [],
+        }
+
+        highlights = report.persistent_highlight_intervals(intervals_by_vehicle, ["主站"])
+
+        self.assertEqual(len(highlights), 1)
+        self.assertEqual(highlights[0][0:2], intervals_by_vehicle["主站"][0])
+        self.assertEqual(highlights[0][3], "主站持续异常段")
+
+    def test_build_anomaly_outputs_detects_filters_and_writes_all_vehicles(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        self.assertTrue(hasattr(report, "build_anomaly_outputs"))
+        index = pd.date_range("2026-04-16 07:11:31", periods=19, freq="s")
+        main_distances = [0.0, 6.0, 0.0, 7.0, 0.0, 0.0, 0.0] + [8.0] * 12
+        matched_by_vehicle = {
+            "主站": pd.DataFrame({"distance_m": main_distances, "Q": 5}, index=index),
+            "从站1": pd.DataFrame({"distance_m": [1.0] * len(index), "Q": 2}, index=index),
+            "从站2": pd.DataFrame({"distance_m": [2.0] * len(index), "Q": 2}, index=index),
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            anomaly_dir = Path(temp_dir) / "anomaly_analysis"
+            with (
+                patch.object(report, "ANOMALY_REPORT_DIR", anomaly_dir),
+                patch.object(report, "ROOT", Path(temp_dir)),
+                patch.object(report, "plot_map_validation"),
+                patch.object(report, "plot_focus_exclusion_improvement"),
+            ):
+                summary, detail, filtered, intervals = report.build_anomaly_outputs(matched_by_vehicle, [])
+
+            main_summary = summary.set_index("对象").loc["主站"]
+            detected_main = report.detect_anomaly_segments("主站", matched_by_vehicle["主站"])
+            expected_removed = int(report.anomaly_mask(index, detected_main).sum())
+            self.assertEqual(int(main_summary["短时异常段数"]), 1)
+            self.assertEqual(int(main_summary["持续异常段数"]), 1)
+            self.assertEqual(int(main_summary["异常区段历元数"]), expected_removed)
+            self.assertEqual(int(main_summary["剔除历元数"]), expected_removed)
+            self.assertEqual(detail["异常类型"].tolist(), ["短时异常段", "持续异常段"])
+            self.assertEqual(filtered["主站"].index.tolist(), index[[0, 4, 5, 6]].tolist())
+            self.assertEqual(len(matched_by_vehicle["主站"]) - len(filtered["主站"]), expected_removed)
+            self.assertEqual(intervals["主站"], [(index[7], index[18])])
+            self.assertTrue((anomaly_dir / "环形道_正式运动段_全部异常段明细.csv").exists())
+            self.assertTrue((anomaly_dir / "环形道_正式运动段_异常段汇总.csv").exists())
+            for vehicle in ["主站", "从站1", "从站2"]:
+                self.assertTrue((anomaly_dir / f"{vehicle}_正式运动段_剔除异常段_matched_points.csv").exists())
+
+    def test_build_anomaly_outputs_keeps_stable_all_vehicle_no_anomaly_results(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        index = pd.date_range("2026-04-16 07:11:31", periods=3, freq="s")
+        matched_by_vehicle = {
+            vehicle: pd.DataFrame({"distance_m": [1.0, 2.0, 3.0], "Q": 5}, index=index)
+            for vehicle in ["主站", "从站1", "从站2"]
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(report, "ANOMALY_REPORT_DIR", Path(temp_dir) / "anomaly_analysis"),
+                patch.object(report, "ROOT", Path(temp_dir)),
+                patch.object(report, "plot_map_validation"),
+                patch.object(report, "plot_focus_exclusion_improvement"),
+            ):
+                summary, detail, filtered, intervals = report.build_anomaly_outputs(matched_by_vehicle, [])
+
+        self.assertTrue(detail.empty)
+        self.assertEqual(detail.columns.tolist(), report.detect_anomaly_segments("主站", matched_by_vehicle["主站"]).columns.tolist())
+        self.assertEqual(summary["对象"].tolist(), ["主站", "从站1", "从站2"])
+        self.assertEqual(summary["短时异常段数"].tolist(), [0, 0, 0])
+        self.assertEqual(summary["持续异常段数"].tolist(), [0, 0, 0])
+        self.assertEqual(summary["异常区段历元数"].tolist(), [0, 0, 0])
+        self.assertTrue(summary["最大垂直股道距离_m"].isna().all())
+        self.assertEqual(intervals, {"主站": [], "从站1": [], "从站2": []})
+        self.assertEqual({vehicle: len(frame) for vehicle, frame in filtered.items()}, {"主站": 3, "从站1": 3, "从站2": 3})
+
+
+if __name__ == "__main__":
+    unittest.main()
