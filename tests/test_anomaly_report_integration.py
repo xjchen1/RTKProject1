@@ -255,6 +255,88 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
     def test_report_writes_rinex_and_solution_continuity_csv(self):
         self.assertIn("环形道_正式运动段_异常段_RINEX与定位解连续性.csv", self.source)
 
+    def test_loads_named_coordinate_segment_from_project_kml(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+
+        start, end = report.load_occlusion_coordinate_segment()
+
+        self.assertAlmostEqual(start[0], 116.51408296)
+        self.assertAlmostEqual(start[1], 39.99858623)
+        self.assertAlmostEqual(end[0], 116.51619254)
+        self.assertAlmostEqual(end[1], 40.00014143)
+        self.assertIn("outputs/环形道/kml/diagnostics/截图坐标段_电子地图匹配.kml", self.source)
+        self.assertIn("截图原始坐标段_主站实际轨迹", self.source)
+
+    def test_coordinate_passage_enrichment_uses_unfiltered_solution_timestamps(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        start = pd.Timestamp("2026-04-16 07:20:00")
+        end = start + pd.Timedelta(seconds=5)
+        passages = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "圈次": 1,
+                    "进入时间": start,
+                    "离开时间": end,
+                    "通过时长_s": 5.0,
+                    "通过历元数": 4,
+                    "走廊内有效历元数": 4,
+                    "定位解最大间隔_s": 3.0,
+                    "是否定位解中断": True,
+                    "起点最近距离_m": 1.0,
+                    "终点最近距离_m": 2.0,
+                    "是否完整通过坐标段": True,
+                }
+            ]
+        )
+        full_index = pd.date_range(start, end, freq="s")
+        rinex = pd.DataFrame(
+            {
+                "gps_l1_doppler_usable_count": [6, 5, 4, 5, 6, 5],
+            },
+            index=full_index,
+        )
+        # Changing Q never removes an otherwise continuous solution epoch.
+        solutions = pd.DataFrame(
+            {"Q": [1, 2, 5, 1, 2, 5], "ns": 9, "ratio": 2.5}, index=full_index
+        )
+        matched = pd.DataFrame({"distance_m": [1, 2, 7, 8, 2, 1]}, index=full_index)
+        anomalies = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "异常类型": "短时异常段",
+                    "开始时间": start + pd.Timedelta(seconds=2),
+                    "结束时间": start + pd.Timedelta(seconds=3),
+                }
+            ]
+        )
+        doppler = pd.DataFrame({"doppler_speed_kmh": [30, 31, 32, 33, 34, 35]}, index=full_index)
+
+        result = report.enrich_coordinate_passages(
+            passages,
+            {"主站": rinex},
+            {"主站": solutions},
+            {"主站": matched},
+            anomalies,
+            {"主站": doppler},
+        )
+
+        row = result.iloc[0]
+        self.assertEqual(row["Doppler中位速度_kmh"], 32.5)
+        self.assertEqual(row["RINEX完整率_pct"], 100.0)
+        self.assertEqual(row["Doppler可用卫星数最小"], 4)
+        self.assertEqual(row["最大d_perp_m"], 8.0)
+        self.assertTrue(row["是否异常段重叠"])
+        self.assertEqual(row["重叠异常类型"], "短时异常段")
+        self.assertEqual(row["定位解最大间隔_s"], 1.0)
+        self.assertFalse(row["是否定位解中断"])
+        self.assertEqual(row["定位解Q分布"], "Q1:2;Q2:2;Q5:2")
+
+    def test_report_writes_coordinate_passage_diagnostics_under_anomaly_directory(self):
+        self.assertIn("环形道_遮挡候选坐标段_三车每圈通过诊断.csv", self.source)
+        self.assertIn("ANOMALY_REPORT_DIR", self.source)
+
 
 if __name__ == "__main__":
     unittest.main()

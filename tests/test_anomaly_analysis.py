@@ -184,6 +184,132 @@ class AnomalySummaryTests(unittest.TestCase):
         )
 
 
+class CoordinatePassageTests(unittest.TestCase):
+    START = (116.51408296, 39.99858623)
+    END = (116.51619254, 40.00014143)
+
+    def trajectory(self, times, coordinates):
+        return pd.DataFrame(
+            {"lon": [point[0] for point in coordinates], "lat": [point[1] for point in coordinates]},
+            index=pd.DatetimeIndex(times),
+        )
+
+    def test_finds_same_coordinate_segment_at_different_vehicle_times(self):
+        main_times = pd.DatetimeIndex(["2026-04-16 07:18:06", "2026-04-16 07:18:37"])
+        rover_times = pd.DatetimeIndex(["2026-04-16 07:21:05", "2026-04-16 07:21:36"])
+        main = self.trajectory(main_times, [self.START, self.END])
+        rover = self.trajectory(rover_times, [self.START, self.END])
+
+        main_pass = anomaly_analysis.find_coordinate_segment_passes(
+            "主站", main, [(1, main_times.min(), main_times.max())], self.START, self.END
+        )
+        rover_pass = anomaly_analysis.find_coordinate_segment_passes(
+            "从站1", rover, [(1, rover_times.min(), rover_times.max())], self.START, self.END
+        )
+
+        self.assertEqual(main_pass.iloc[0]["进入时间"], main_times[0])
+        self.assertEqual(rover_pass.iloc[0]["进入时间"], rover_times[0])
+        self.assertNotEqual(main_pass.iloc[0]["进入时间"], rover_pass.iloc[0]["进入时间"])
+
+    def test_corridor_excludes_lateral_and_longitudinal_outside_points(self):
+        midpoint = ((self.START[0] + self.END[0]) / 2, (self.START[1] + self.END[1]) / 2)
+        far_lateral = (midpoint[0] + 0.001, midpoint[1] - 0.001)
+        beyond_end = (self.END[0] + (self.END[0] - self.START[0]), self.END[1] + (self.END[1] - self.START[1]))
+
+        mask = anomaly_analysis.coordinate_corridor_mask(
+            [self.START[0], midpoint[0], far_lateral[0], beyond_end[0]],
+            [self.START[1], midpoint[1], far_lateral[1], beyond_end[1]],
+            self.START,
+            self.END,
+        )
+
+        self.assertEqual(mask.tolist(), [True, True, False, False])
+
+    def test_reverse_pass_and_reversed_endpoint_arguments_are_supported(self):
+        times = pd.date_range("2026-04-16 07:18:00", periods=2, freq="20s")
+        reverse = self.trajectory(times[::-1], [self.START, self.END])
+
+        result = anomaly_analysis.find_coordinate_segment_passes(
+            "从站2", reverse, [(2, times.min(), times.max())], self.END, self.START
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result.iloc[0]["进入时间"], times.min())
+        self.assertEqual(result.iloc[0]["离开时间"], times.max())
+
+    def test_sorts_and_deduplicates_time_and_reports_solution_gap(self):
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        times = [start + pd.Timedelta(seconds=20), start, start, start + pd.Timedelta(seconds=10)]
+        coordinates = [self.END, self.START, self.START, ((self.START[0] + self.END[0]) / 2, (self.START[1] + self.END[1]) / 2)]
+        trajectory = self.trajectory(times, coordinates)
+
+        result = anomaly_analysis.find_coordinate_segment_passes(
+            "主站", trajectory, [(1, start, start + pd.Timedelta(seconds=20))], self.START, self.END
+        )
+
+        self.assertEqual(result.iloc[0]["通过历元数"], 3)
+        self.assertEqual(result.iloc[0]["定位解最大间隔_s"], 10.0)
+        self.assertTrue(result.iloc[0]["是否定位解中断"])
+
+    def test_empty_single_point_and_one_endpoint_only_return_fixed_schema(self):
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        cases = [
+            pd.DataFrame(columns=["lon", "lat"], index=pd.DatetimeIndex([])),
+            self.trajectory([start], [self.START]),
+            self.trajectory([start, start + pd.Timedelta(seconds=1)], [self.START, self.START]),
+        ]
+        for trajectory in cases:
+            with self.subTest(rows=len(trajectory)):
+                result = anomaly_analysis.find_coordinate_segment_passes(
+                    "主站", trajectory, [(1, start, start + pd.Timedelta(minutes=1))], self.START, self.END
+                )
+                self.assertEqual(result.columns.tolist(), anomaly_analysis.COORDINATE_PASS_COLUMNS)
+                self.assertTrue(result.empty)
+
+    def test_multiple_visits_choose_a_complete_same_visit_pair(self):
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        times = [start, start + pd.Timedelta(seconds=20), start + pd.Timedelta(minutes=3), start + pd.Timedelta(minutes=3, seconds=25)]
+        trajectory = self.trajectory(times, [self.START, self.END, self.START, self.END])
+
+        result = anomaly_analysis.find_coordinate_segment_passes(
+            "主站", trajectory, [(1, times[0], times[-1])], self.START, self.END
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result.iloc[0]["进入时间"], times[0])
+        self.assertEqual(result.iloc[0]["离开时间"], times[1])
+
+    def test_retains_terminal_partial_pass_only_after_substantial_corridor_progress(self):
+        start = pd.Timestamp("2026-04-16 07:44:45")
+        quarter = (
+            self.START[0] + (self.END[0] - self.START[0]) * 0.4,
+            self.START[1] + (self.END[1] - self.START[1]) * 0.4,
+        )
+        trajectory = self.trajectory(
+            [start, start + pd.Timedelta(seconds=14)], [self.START, quarter]
+        )
+
+        result = anomaly_analysis.find_coordinate_segment_passes(
+            "从站1",
+            trajectory,
+            [(3, start, start + pd.Timedelta(seconds=15))],
+            self.START,
+            self.END,
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertFalse(result.iloc[0]["是否完整通过坐标段"])
+
+    def test_degenerate_segment_and_invalid_trajectory_have_clear_errors(self):
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            anomaly_analysis.coordinate_corridor_mask([self.START[0]], [self.START[1]], self.START, self.START)
+        with self.assertRaisesRegex(ValueError, "lon and lat"):
+            anomaly_analysis.find_coordinate_segment_passes(
+                "主站", pd.DataFrame(index=pd.DatetimeIndex([start])), [(1, start, start)], self.START, self.END
+            )
+
+
 class ContinuityTests(unittest.TestCase):
     def test_reports_missing_epochs_and_max_gap_for_one_hz_data(self):
         times = pd.DatetimeIndex(

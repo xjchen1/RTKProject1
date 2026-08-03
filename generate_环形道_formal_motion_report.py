@@ -12,6 +12,7 @@
 
 import math
 import sys
+import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor
 from itertools import repeat
 from pathlib import Path
@@ -29,14 +30,17 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from rtk_project.anomaly_analysis import (  # noqa: E402
+    COORDINATE_PASS_COLUMNS,
     CONTINUITY_DIAGNOSIS_COLUMNS,
     anomaly_mask,
     build_rinex_epoch_summary,
     common_satellite_metrics,
     detect_anomaly_segments,
     diagnose_continuity_windows,
+    find_coordinate_segment_passes,
     persistent_intervals_by_vehicle,
     summarize_anomaly_segments,
+    continuity_metrics,
 )
 from rtk_project.map_validation import (  # noqa: E402
     MapPiece,
@@ -68,6 +72,8 @@ RESULT_DIR = ROOT / "outputs" / "环形道" / "results"
 BASE_SINGLE_POS = RESULT_DIR / "rtk_absolute" / "主站_RTK绝对轨迹.pos"
 BASELINE_1 = RESULT_DIR / "主站_从站1_全程_0700_0745_ON.dat"
 BASELINE_2 = RESULT_DIR / "主站_从站2_全程_0700_0745_ON.dat"
+OCCLUSION_KML = ROOT / "outputs/环形道/kml/diagnostics/截图坐标段_电子地图匹配.kml"
+OCCLUSION_PLACEMARK = "截图原始坐标段_主站实际轨迹"
 
 REPORT_ROOT = ROOT / "outputs" / "环形道" / "reports"
 ANOMALY_REPORT_DIR = REPORT_ROOT / "anomaly_analysis"
@@ -132,6 +138,24 @@ RINEX_DIAGNOSIS_OUTPUT_COLUMNS = [
     *COMMON_SATELLITE_COLUMNS,
     *SOLUTION_QUALITY_COLUMNS,
 ]
+COORDINATE_PASS_DIAGNOSTIC_COLUMNS = [
+    *COORDINATE_PASS_COLUMNS,
+    "Doppler中位速度_kmh",
+    "RINEX理论历元数",
+    "RINEX实际历元数",
+    "RINEX完整率_pct",
+    "RINEX最大时间间隔_s",
+    "RINEX是否中断",
+    "Doppler可用卫星数最小",
+    "最大d_perp_m",
+    "是否异常段重叠",
+    "重叠异常类型",
+    "定位解理论历元数",
+    "定位解实际历元数",
+    "定位解缺失历元数",
+    "定位解Q分布",
+    "定位解质量统计口径",
+]
 
 
 def main() -> int:
@@ -176,7 +200,16 @@ def main() -> int:
         matched_by_vehicle,
         fixed_centerline_pieces,
     )
-    build_rinex_continuity_outputs(exclusion_detail, load_continuity_solution_frames())
+    continuity_solutions = load_continuity_solution_frames()
+    _, rinex_summaries = build_rinex_continuity_outputs(exclusion_detail, continuity_solutions)
+    build_coordinate_passage_outputs(
+        full_period_trajectories,
+        main_loop,
+        rinex_summaries,
+        continuity_solutions,
+        matched_by_vehicle,
+        exclusion_detail,
+    )
     speed_summary, projected_speed_summary, speed_stage_summary = build_speed_and_lap_outputs(
         main_loop,
         fixed_centerline_pieces,
@@ -546,6 +579,187 @@ def build_rinex_continuity_outputs(
         encoding="utf-8-sig",
     )
     return enriched, summaries
+
+
+def load_occlusion_coordinate_segment(
+    kml_path: Path = OCCLUSION_KML,
+    placemark_name: str = OCCLUSION_PLACEMARK,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Load the named actual-trajectory segment from the project diagnostic KML."""
+    if not kml_path.exists():
+        raise FileNotFoundError(f"遮挡候选区段 KML 不存在: {kml_path}")
+    root = ET.parse(kml_path).getroot()
+    namespace = {"kml": "http://www.opengis.net/kml/2.2"}
+    matches = [
+        placemark
+        for placemark in root.findall(".//kml:Placemark", namespace)
+        if placemark.findtext("kml:name", default="", namespaces=namespace) == placemark_name
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"KML 中名为 {placemark_name!r} 的 Placemark 应恰好有一个，实际为 {len(matches)} 个"
+        )
+    coordinate_nodes = matches[0].findall(".//kml:coordinates", namespace)
+    if len(coordinate_nodes) != 1:
+        raise ValueError(f"Placemark {placemark_name!r} 应恰好包含一组坐标")
+    coordinates = []
+    for raw_coordinate in (coordinate_nodes[0].text or "").split():
+        parts = raw_coordinate.split(",")
+        if len(parts) < 2:
+            raise ValueError(f"KML 坐标格式无效: {raw_coordinate!r}")
+        coordinates.append((float(parts[0]), float(parts[1])))
+    if len(coordinates) < 2:
+        raise ValueError(f"Placemark {placemark_name!r} 至少需要两个坐标点")
+    return coordinates[0], coordinates[-1]
+
+
+def load_doppler_speed_frames() -> dict[str, pd.DataFrame]:
+    """Load already generated per-vehicle Doppler speed series for passage metrics."""
+    frames = {}
+    for vehicle in ["主站", "从站1", "从站2"]:
+        path = MAP_VALIDATION_DIR / f"{vehicle}_GNSS_Doppler速度时间序列.csv"
+        frame = pd.read_csv(path, parse_dates=["time"])
+        frame = frame.set_index("time").sort_index()
+        frames[vehicle] = frame[~frame.index.duplicated(keep="last")]
+    return frames
+
+
+def _lap_windows_for_trajectory(vehicle: str, trajectory: pd.DataFrame, loop):
+    lap_records = compute_lap_rows(vehicle, trajectory, loop)
+    starts = [pd.Timestamp(record["开始时间"]) for record in lap_records]
+    windows = []
+    for index, record in enumerate(lap_records):
+        window_end = (
+            starts[index + 1] - pd.Timedelta(nanoseconds=1)
+            if index + 1 < len(starts)
+            else pd.Timestamp(END)
+        )
+        windows.append((int(record["圈次"]), starts[index], window_end))
+    return windows
+
+
+def enrich_coordinate_passages(
+    passages: pd.DataFrame,
+    rinex_summaries: dict[str, pd.DataFrame],
+    solution_frames_by_vehicle: dict[str, pd.DataFrame],
+    matched_by_vehicle: dict[str, pd.DataFrame],
+    anomaly_detail: pd.DataFrame,
+    doppler_by_vehicle: dict[str, pd.DataFrame],
+) -> pd.DataFrame:
+    """Attach independent RINEX, unfiltered-solution, map and Doppler diagnostics."""
+    rows = []
+    for _, passage in passages.iterrows():
+        vehicle = passage["对象"]
+        start = pd.Timestamp(passage["进入时间"])
+        end = pd.Timestamp(passage["离开时间"])
+        rinex_frame = rinex_summaries[vehicle]
+        rinex = continuity_metrics(rinex_frame.index, start, end)
+        nominal_interval_s = rinex["名义采样间隔_s"]
+
+        solution_frame = solution_frames_by_vehicle[vehicle].sort_index()
+        solution_frame = solution_frame[~solution_frame.index.duplicated(keep="last")]
+        solution = continuity_metrics(solution_frame.index, start, end, nominal_interval_s)
+        solution_window = solution_frame.loc[start:end]
+        solution_quality = solution_window_quality_metrics(solution_window)
+
+        rinex_window = rinex_frame.loc[start:end]
+        doppler_window = doppler_by_vehicle[vehicle].loc[start:end]
+        doppler_speed = pd.to_numeric(
+            doppler_window.get("doppler_speed_kmh", pd.Series(index=doppler_window.index, dtype=float)),
+            errors="coerce",
+        ).dropna()
+        matched_window = matched_by_vehicle[vehicle].loc[start:end]
+        distance = pd.to_numeric(
+            matched_window.get("distance_m", pd.Series(index=matched_window.index, dtype=float)),
+            errors="coerce",
+        ).dropna()
+
+        if anomaly_detail.empty:
+            overlapping = anomaly_detail
+        else:
+            vehicle_anomalies = anomaly_detail[anomaly_detail["对象"] == vehicle]
+            overlapping = vehicle_anomalies[
+                (pd.to_datetime(vehicle_anomalies["开始时间"]) <= end)
+                & (pd.to_datetime(vehicle_anomalies["结束时间"]) >= start)
+            ]
+        overlap_types = sorted(set(overlapping["异常类型"].astype(str))) if len(overlapping) else []
+        rinex_broken = bool(
+            rinex["实际历元数"] == 0 or rinex["中断次数"] > 0 or rinex["缺失历元数"] > 0
+        )
+        solution_broken = bool(
+            solution["实际历元数"] == 0
+            or solution["中断次数"] > 0
+            or solution["缺失历元数"] > 0
+        )
+        row = {column: np.nan for column in COORDINATE_PASS_DIAGNOSTIC_COLUMNS}
+        row.update(passage.to_dict())
+        row.update(
+            {
+                "Doppler中位速度_kmh": float(doppler_speed.median()) if len(doppler_speed) else np.nan,
+                "RINEX理论历元数": int(rinex["理论历元数"]),
+                "RINEX实际历元数": int(rinex["实际历元数"]),
+                "RINEX完整率_pct": float(rinex["完整率_pct"]),
+                "RINEX最大时间间隔_s": float(rinex["最大时间间隔_s"]),
+                "RINEX是否中断": rinex_broken,
+                "Doppler可用卫星数最小": (
+                    int(rinex_window["gps_l1_doppler_usable_count"].min())
+                    if len(rinex_window)
+                    else 0
+                ),
+                "最大d_perp_m": float(distance.max()) if len(distance) else np.nan,
+                "是否异常段重叠": bool(len(overlapping)),
+                "重叠异常类型": ";".join(overlap_types),
+                "定位解理论历元数": int(solution["理论历元数"]),
+                "定位解实际历元数": int(solution["实际历元数"]),
+                "定位解缺失历元数": int(solution["缺失历元数"]),
+                "定位解最大间隔_s": float(solution["最大时间间隔_s"]),
+                "是否定位解中断": solution_broken,
+                "定位解Q分布": solution_quality["定位解Q分布"],
+                "定位解质量统计口径": solution_quality["定位解质量统计口径"],
+            }
+        )
+        rows.append(row)
+    return pd.DataFrame(rows, columns=COORDINATE_PASS_DIAGNOSTIC_COLUMNS)
+
+
+def build_coordinate_passage_outputs(
+    trajectories: dict[str, pd.DataFrame],
+    loop,
+    rinex_summaries: dict[str, pd.DataFrame],
+    solution_frames_by_vehicle: dict[str, pd.DataFrame],
+    matched_by_vehicle: dict[str, pd.DataFrame],
+    anomaly_detail: pd.DataFrame,
+) -> pd.DataFrame:
+    """Find each vehicle/lap passage by coordinates and persist enriched diagnostics."""
+    start_lonlat, end_lonlat = load_occlusion_coordinate_segment()
+    per_vehicle = []
+    for vehicle in ["主站", "从站1", "从站2"]:
+        lap_windows = _lap_windows_for_trajectory(vehicle, trajectories[vehicle], loop)
+        per_vehicle.append(
+            find_coordinate_segment_passes(
+                vehicle,
+                trajectories[vehicle],
+                lap_windows,
+                start_lonlat,
+                end_lonlat,
+            )
+        )
+    passages = pd.concat(per_vehicle, ignore_index=True)
+    enriched = enrich_coordinate_passages(
+        passages,
+        rinex_summaries,
+        solution_frames_by_vehicle,
+        matched_by_vehicle,
+        anomaly_detail,
+        load_doppler_speed_frames(),
+    )
+    ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    enriched.to_csv(
+        ANOMALY_REPORT_DIR / "环形道_遮挡候选坐标段_三车每圈通过诊断.csv",
+        index=False,
+        encoding="utf-8-sig",
+    )
+    return enriched
 
 
 def persistent_interval_text(vehicle: str, intervals_by_vehicle) -> str:

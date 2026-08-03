@@ -67,6 +67,20 @@ CONTINUITY_DIAGNOSIS_COLUMNS = [
     *[f"定位解_{column}" for column in CONTINUITY_METRIC_COLUMNS],
     "连续性结论",
 ]
+COORDINATE_PASS_COLUMNS = [
+    "对象",
+    "圈次",
+    "进入时间",
+    "离开时间",
+    "通过时长_s",
+    "通过历元数",
+    "走廊内有效历元数",
+    "定位解最大间隔_s",
+    "是否定位解中断",
+    "起点最近距离_m",
+    "终点最近距离_m",
+    "是否完整通过坐标段",
+]
 
 
 def detect_anomaly_segments(
@@ -162,6 +176,210 @@ def persistent_intervals_by_vehicle(
                 (pd.Timestamp(row["开始时间"]), pd.Timestamp(row["结束时间"]))
             )
     return intervals
+
+
+def _local_xy(lon, lat, reference_lon, reference_lat):
+    """Approximate longitude/latitude as local metric east/north coordinates."""
+    radius_m = 6371008.8
+    lon_values = np.asarray(lon, dtype=float)
+    lat_values = np.asarray(lat, dtype=float)
+    if lon_values.shape != lat_values.shape:
+        raise ValueError("lon and lat must have the same shape")
+    x = (
+        np.radians(lon_values - float(reference_lon))
+        * radius_m
+        * np.cos(np.radians(float(reference_lat)))
+    )
+    y = np.radians(lat_values - float(reference_lat)) * radius_m
+    return x, y
+
+
+def coordinate_corridor_mask(
+    lon,
+    lat,
+    start_lonlat,
+    end_lonlat,
+    lateral_buffer_m: float = 20.0,
+    endpoint_extension_m: float = 10.0,
+):
+    """Return points inside a buffered finite corridor between two endpoints."""
+    if lateral_buffer_m < 0 or endpoint_extension_m < 0:
+        raise ValueError("corridor buffers must be non-negative")
+    reference_lon = (float(start_lonlat[0]) + float(end_lonlat[0])) / 2.0
+    reference_lat = (float(start_lonlat[1]) + float(end_lonlat[1])) / 2.0
+    px, py = _local_xy(lon, lat, reference_lon, reference_lat)
+    start_x, start_y = _local_xy(
+        [start_lonlat[0]], [start_lonlat[1]], reference_lon, reference_lat
+    )
+    end_x, end_y = _local_xy(
+        [end_lonlat[0]], [end_lonlat[1]], reference_lon, reference_lat
+    )
+    vx = float(end_x[0] - start_x[0])
+    vy = float(end_y[0] - start_y[0])
+    length_m = float(np.hypot(vx, vy))
+    if not np.isfinite(length_m) or length_m <= 0:
+        raise ValueError("coordinate segment endpoints must be finite and distinct")
+    along_m = ((px - start_x[0]) * vx + (py - start_y[0]) * vy) / length_m
+    cross_m = np.abs((px - start_x[0]) * vy - (py - start_y[0]) * vx) / length_m
+    finite = np.isfinite(px) & np.isfinite(py)
+    return (
+        finite
+        & (cross_m <= lateral_buffer_m)
+        & (along_m >= -endpoint_extension_m)
+        & (along_m <= length_m + endpoint_extension_m)
+    )
+
+
+def _endpoint_distance_m(lon, lat, endpoint):
+    """Return local horizontal distances from points to one lon/lat endpoint."""
+    x, y = _local_xy(lon, lat, endpoint[0], endpoint[1])
+    return np.hypot(x, y)
+
+
+def find_coordinate_segment_passes(
+    vehicle: str,
+    trajectory: pd.DataFrame,
+    lap_windows,
+    start_lonlat,
+    end_lonlat,
+    endpoint_tolerance_m: float = 30.0,
+    lateral_buffer_m: float = 20.0,
+    endpoint_extension_m: float = 30.0,
+    maximum_passage_duration_s: float = 120.0,
+    minimum_partial_progress_fraction: float = 0.25,
+) -> pd.DataFrame:
+    """Find one complete coordinate-corridor passage in each vehicle lap.
+
+    Endpoint candidates are paired only when they form a complete traversal
+    within ``maximum_passage_duration_s``. This prevents endpoints from two
+    separate visits from being combined when a lap window contains extra data.
+    """
+    if not {"lon", "lat"}.issubset(trajectory.columns):
+        raise ValueError("trajectory must contain lon and lat columns")
+    if not isinstance(trajectory.index, pd.DatetimeIndex) or trajectory.index.hasnans:
+        raise ValueError("trajectory index must be a NaT-free DatetimeIndex")
+    if (
+        endpoint_tolerance_m < 0
+        or maximum_passage_duration_s <= 0
+        or not 0 < minimum_partial_progress_fraction < 1
+    ):
+        raise ValueError("passage tolerances must be positive")
+
+    # Validate the segment even when the trajectory or lap list is empty.
+    coordinate_corridor_mask(
+        [],
+        [],
+        start_lonlat,
+        end_lonlat,
+        lateral_buffer_m=lateral_buffer_m,
+        endpoint_extension_m=endpoint_extension_m,
+    )
+    ordered = trajectory.sort_index()
+    ordered = ordered[~ordered.index.duplicated(keep="last")]
+    rows = []
+    for lap, raw_window_start, raw_window_end in lap_windows:
+        window_start = pd.Timestamp(raw_window_start)
+        window_end = pd.Timestamp(raw_window_end)
+        if window_end < window_start:
+            raise ValueError("lap window end must not be earlier than start")
+        window = ordered.loc[window_start:window_end]
+        if len(window) < 2:
+            continue
+
+        lon = pd.to_numeric(window["lon"], errors="coerce").to_numpy(dtype=float)
+        lat = pd.to_numeric(window["lat"], errors="coerce").to_numpy(dtype=float)
+        corridor = coordinate_corridor_mask(
+            lon,
+            lat,
+            start_lonlat,
+            end_lonlat,
+            lateral_buffer_m=lateral_buffer_m,
+            endpoint_extension_m=endpoint_extension_m,
+        )
+        start_distance = _endpoint_distance_m(lon, lat, start_lonlat)
+        end_distance = _endpoint_distance_m(lon, lat, end_lonlat)
+        start_candidates = np.flatnonzero(corridor & (start_distance <= endpoint_tolerance_m))
+        end_candidates = np.flatnonzero(corridor & (end_distance <= endpoint_tolerance_m))
+
+        candidate_pairs = []
+        for start_pos in start_candidates:
+            for end_pos in end_candidates:
+                if start_pos == end_pos:
+                    continue
+                duration_s = abs(
+                    (pd.Timestamp(window.index[end_pos]) - pd.Timestamp(window.index[start_pos])).total_seconds()
+                )
+                if duration_s > maximum_passage_duration_s:
+                    continue
+                candidate_pairs.append(
+                    (
+                        float(start_distance[start_pos] + end_distance[end_pos]),
+                        duration_s,
+                        min(pd.Timestamp(window.index[start_pos]), pd.Timestamp(window.index[end_pos])),
+                        int(start_pos),
+                        int(end_pos),
+                    )
+                )
+        complete = bool(candidate_pairs)
+        if complete:
+            _, _, _, start_pos, end_pos = min(candidate_pairs)
+        else:
+            # A final lap can end while an interrupted solution is still inside
+            # the candidate segment. Retain it only when at least two epochs
+            # demonstrate substantial progress from one endpoint toward the
+            # other; merely approaching one endpoint is not a passage.
+            partial_pairs = []
+            segment_length_m = float(
+                _endpoint_distance_m(
+                    [end_lonlat[0]], [end_lonlat[1]], start_lonlat
+                )[0]
+            )
+            minimum_progress_m = segment_length_m * minimum_partial_progress_fraction
+            for near_pos in start_candidates:
+                later = np.flatnonzero(np.arange(len(window)) > near_pos)
+                if len(later):
+                    target_pos = int(later[np.argmin(end_distance[later])])
+                    progress_m = float(end_distance[near_pos] - end_distance[target_pos])
+                    if corridor[target_pos] and progress_m >= minimum_progress_m:
+                        partial_pairs.append((float(start_distance[near_pos]), near_pos, target_pos))
+            for near_pos in end_candidates:
+                later = np.flatnonzero(np.arange(len(window)) > near_pos)
+                if len(later):
+                    target_pos = int(later[np.argmin(start_distance[later])])
+                    progress_m = float(start_distance[near_pos] - start_distance[target_pos])
+                    if corridor[target_pos] and progress_m >= minimum_progress_m:
+                        partial_pairs.append((float(end_distance[near_pos]), near_pos, target_pos))
+            if not partial_pairs:
+                continue
+            _, first_endpoint_pos, progressed_pos = min(partial_pairs)
+            if first_endpoint_pos in start_candidates:
+                start_pos, end_pos = int(first_endpoint_pos), int(progressed_pos)
+            else:
+                start_pos, end_pos = int(progressed_pos), int(first_endpoint_pos)
+        first_pos, last_pos = sorted((start_pos, end_pos))
+        crossing = window.iloc[first_pos : last_pos + 1]
+        crossing_corridor = corridor[first_pos : last_pos + 1]
+        enter = pd.Timestamp(crossing.index[0])
+        leave = pd.Timestamp(crossing.index[-1])
+        diffs = crossing.index.to_series().diff().dt.total_seconds().dropna()
+        max_gap_s = float(diffs.max()) if len(diffs) else 0.0
+        rows.append(
+            {
+                "对象": vehicle,
+                "圈次": int(lap),
+                "进入时间": enter,
+                "离开时间": leave,
+                "通过时长_s": float((leave - enter).total_seconds()),
+                "通过历元数": int(len(crossing)),
+                "走廊内有效历元数": int(np.sum(crossing_corridor)),
+                "定位解最大间隔_s": max_gap_s,
+                "是否定位解中断": bool(max_gap_s > 2.0),
+                "起点最近距离_m": float(start_distance[start_pos]),
+                "终点最近距离_m": float(end_distance[end_pos]),
+                "是否完整通过坐标段": complete,
+            }
+        )
+    return pd.DataFrame(rows, columns=COORDINATE_PASS_COLUMNS)
 
 
 def continuity_metrics(
