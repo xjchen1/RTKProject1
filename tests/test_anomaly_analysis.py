@@ -195,6 +195,27 @@ class CoordinatePassageTests(unittest.TestCase):
             index=pd.DatetimeIndex(times),
         )
 
+    def point_cross_track_from_start(self, cross_m):
+        radius_m = 6371008.8
+        reference_lon = (self.START[0] + self.END[0]) / 2.0
+        reference_lat = (self.START[1] + self.END[1]) / 2.0
+        start_x, start_y = anomaly_analysis._local_xy(
+            [self.START[0]], [self.START[1]], reference_lon, reference_lat
+        )
+        end_x, end_y = anomaly_analysis._local_xy(
+            [self.END[0]], [self.END[1]], reference_lon, reference_lat
+        )
+        vx = end_x[0] - start_x[0]
+        vy = end_y[0] - start_y[0]
+        length = float(np.hypot(vx, vy))
+        point_x = start_x[0] - vy / length * cross_m
+        point_y = start_y[0] + vx / length * cross_m
+        lon = reference_lon + np.degrees(
+            point_x / (radius_m * np.cos(np.radians(reference_lat)))
+        )
+        lat = reference_lat + np.degrees(point_y / radius_m)
+        return float(lon), float(lat)
+
     def test_finds_same_coordinate_segment_at_different_vehicle_times(self):
         main_times = pd.DatetimeIndex(["2026-04-16 07:18:06", "2026-04-16 07:18:37"])
         rover_times = pd.DatetimeIndex(["2026-04-16 07:21:05", "2026-04-16 07:21:36"])
@@ -322,6 +343,58 @@ class CoordinatePassageTests(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertTrue(result.iloc[0]["是否完整通过坐标段"])
 
+    def test_visit_gap_boundary_is_inclusive_at_named_35_seconds(self):
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        at_boundary = self.trajectory(
+            [start, start + pd.Timedelta(seconds=35)], [self.START, self.END]
+        )
+        beyond_boundary = self.trajectory(
+            [start, start + pd.Timedelta(seconds=35, milliseconds=1)],
+            [self.START, self.END],
+        )
+
+        kept = anomaly_analysis.find_coordinate_segment_passes(
+            "主站",
+            at_boundary,
+            [(1, at_boundary.index.min(), at_boundary.index.max())],
+            self.START,
+            self.END,
+        )
+        split = anomaly_analysis.find_coordinate_segment_passes(
+            "主站",
+            beyond_boundary,
+            [(1, beyond_boundary.index.min(), beyond_boundary.index.max())],
+            self.START,
+            self.END,
+        )
+
+        self.assertEqual(anomaly_analysis.MAX_VISIT_GAP_S, 35.0)
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(split.empty)
+
+    def test_endpoint_candidates_still_obey_lateral_corridor_boundary(self):
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        on_boundary = self.point_cross_track_from_start(20.0)
+        outside = self.point_cross_track_from_start(20.001)
+
+        accepted = anomaly_analysis.find_coordinate_segment_passes(
+            "主站",
+            self.trajectory([start, start + pd.Timedelta(seconds=20)], [on_boundary, self.END]),
+            [(1, start, start + pd.Timedelta(seconds=20))],
+            self.START,
+            self.END,
+        )
+        rejected = anomaly_analysis.find_coordinate_segment_passes(
+            "主站",
+            self.trajectory([start, start + pd.Timedelta(seconds=20)], [outside, self.END]),
+            [(1, start, start + pd.Timedelta(seconds=20))],
+            self.START,
+            self.END,
+        )
+
+        self.assertEqual(len(accepted), 1)
+        self.assertTrue(rejected.empty)
+
     def test_passage_default_endpoint_extension_is_ten_metres(self):
         segment_length_m = float(
             anomaly_analysis._endpoint_distance_m(
@@ -376,6 +449,69 @@ class CoordinatePassageTests(unittest.TestCase):
 
         self.assertEqual(len(result), 1)
         self.assertFalse(result.iloc[0]["是否完整通过坐标段"])
+
+    def test_nonterminal_partial_visit_is_not_reported_as_a_passage(self):
+        start = pd.Timestamp("2026-04-16 07:30:00")
+        progressed = (
+            self.START[0] + (self.END[0] - self.START[0]) * 0.4,
+            self.START[1] + (self.END[1] - self.START[1]) * 0.4,
+        )
+        outside = (self.START[0] + 0.002, self.START[1] - 0.002)
+        trajectory = self.trajectory(
+            [
+                start,
+                start + pd.Timedelta(seconds=10),
+                start + pd.Timedelta(seconds=20),
+            ],
+            [self.START, progressed, outside],
+        )
+
+        result = anomaly_analysis.find_coordinate_segment_passes(
+            "主站",
+            trajectory,
+            [(2, start, start + pd.Timedelta(seconds=20))],
+            self.START,
+            self.END,
+        )
+
+        self.assertTrue(result.empty)
+
+    def test_numeric_tolerances_reject_nonfinite_and_illegal_zero_or_negative_values(self):
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        trajectory = self.trajectory(
+            [start, start + pd.Timedelta(seconds=1)], [self.START, self.END]
+        )
+        parameter_values = {
+            "endpoint_tolerance_m": [np.nan, np.inf, 0.0, -1.0],
+            "lateral_buffer_m": [np.nan, np.inf, 0.0, -1.0],
+            "endpoint_extension_m": [np.nan, np.inf, 0.0, -1.0],
+            "maximum_visit_gap_s": [np.nan, np.inf, 0.0, -1.0],
+            "maximum_passage_duration_s": [np.nan, np.inf, 0.0, -1.0],
+            "minimum_partial_progress_fraction": [np.nan, np.inf, 0.0, -1.0, 1.0],
+        }
+        for parameter, values in parameter_values.items():
+            for value in values:
+                with self.subTest(parameter=parameter, value=value):
+                    with self.assertRaisesRegex(ValueError, "finite|positive|fraction"):
+                        anomaly_analysis.find_coordinate_segment_passes(
+                            "主站",
+                            trajectory,
+                            [(1, trajectory.index.min(), trajectory.index.max())],
+                            self.START,
+                            self.END,
+                            **{parameter: value},
+                        )
+
+        for value in [np.nan, np.inf, 0.0, -1.0]:
+            with self.subTest(corridor_buffer=value):
+                with self.assertRaisesRegex(ValueError, "finite|positive"):
+                    anomaly_analysis.coordinate_corridor_mask(
+                        [self.START[0]],
+                        [self.START[1]],
+                        self.START,
+                        self.END,
+                        lateral_buffer_m=value,
+                    )
 
     def test_degenerate_segment_and_invalid_trajectory_have_clear_errors(self):
         start = pd.Timestamp("2026-04-16 07:18:00")

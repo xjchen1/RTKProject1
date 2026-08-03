@@ -74,6 +74,12 @@ BASELINE_1 = RESULT_DIR / "主站_从站1_全程_0700_0745_ON.dat"
 BASELINE_2 = RESULT_DIR / "主站_从站2_全程_0700_0745_ON.dat"
 OCCLUSION_KML = ROOT / "outputs/环形道/kml/diagnostics/截图坐标段_电子地图匹配.kml"
 OCCLUSION_PLACEMARK = "截图原始坐标段_主站实际轨迹"
+# The KML segment was originally identified while inspecting the main vehicle's
+# second lap. This provenance label is not an anomaly time window and is never
+# used by spatial passage detection.
+DISCOVERY_SAMPLE = ("主站", 2)
+DISCOVERY_ROLE = "发现样本"
+REPLICATION_ROLE = "重复验证样本"
 
 REPORT_ROOT = ROOT / "outputs" / "环形道" / "reports"
 ANOMALY_REPORT_DIR = REPORT_ROOT / "anomaly_analysis"
@@ -140,6 +146,7 @@ RINEX_DIAGNOSIS_OUTPUT_COLUMNS = [
 ]
 COORDINATE_PASS_DIAGNOSTIC_COLUMNS = [
     *COORDINATE_PASS_COLUMNS,
+    "样本性质/验证角色",
     "Doppler中位速度_kmh",
     "RINEX理论历元数",
     "RINEX实际历元数",
@@ -549,18 +556,7 @@ def build_rinex_continuity_outputs(
         empty = pd.DataFrame(columns=RINEX_DIAGNOSIS_OUTPUT_COLUMNS)
         empty.to_csv(output_path, index=False, encoding="utf-8-sig")
         return empty, {}
-    vehicles = ["主站", "从站1", "从站2"]
-    rinex_start = pd.Timestamp(START) - pd.Timedelta(seconds=30)
-    rinex_end = pd.Timestamp(END) + pd.Timedelta(seconds=30)
-    paths = [obs_files[vehicle] for vehicle in vehicles]
-    with ProcessPoolExecutor(max_workers=len(vehicles)) as executor:
-        frames = executor.map(
-            build_rinex_epoch_summary,
-            paths,
-            repeat(rinex_start),
-            repeat(rinex_end),
-        )
-        summaries = dict(zip(vehicles, frames))
+    summaries = load_formal_rinex_summaries(obs_files)
     diagnosis = diagnose_continuity_windows(
         anomaly_detail,
         summaries,
@@ -579,6 +575,33 @@ def build_rinex_continuity_outputs(
         encoding="utf-8-sig",
     )
     return enriched, summaries
+
+
+def load_formal_rinex_summaries(obs_files=None) -> dict[str, pd.DataFrame]:
+    """Load all formal-scope RINEX summaries once for anomaly or passage use."""
+    if obs_files is None:
+        obs_files = OBS_FILES
+    vehicles = ["主站", "从站1", "从站2"]
+    rinex_start = pd.Timestamp(START) - pd.Timedelta(seconds=30)
+    rinex_end = pd.Timestamp(END) + pd.Timedelta(seconds=30)
+    paths = [obs_files[vehicle] for vehicle in vehicles]
+    with ProcessPoolExecutor(max_workers=len(vehicles)) as executor:
+        frames = executor.map(
+            build_rinex_epoch_summary,
+            paths,
+            repeat(rinex_start),
+            repeat(rinex_end),
+        )
+        summaries = dict(zip(vehicles, frames))
+    return summaries
+
+
+def ensure_coordinate_rinex_summaries(
+    summaries: dict[str, pd.DataFrame],
+    obs_files=None,
+) -> dict[str, pd.DataFrame]:
+    """Reuse anomaly RINEX data, or lazily load it when no anomalies existed."""
+    return summaries if summaries else load_formal_rinex_summaries(obs_files)
 
 
 def load_occlusion_coordinate_segment(
@@ -652,6 +675,7 @@ def enrich_coordinate_passages(
     doppler_by_vehicle: dict[str, pd.DataFrame],
 ) -> pd.DataFrame:
     """Attach independent RINEX, unfiltered-solution, map and Doppler diagnostics."""
+    passages = assign_coordinate_sample_roles(passages)
     rows = []
     for _, passage in passages.iterrows():
         vehicle = passage["对象"]
@@ -727,6 +751,45 @@ def enrich_coordinate_passages(
     return pd.DataFrame(rows, columns=COORDINATE_PASS_DIAGNOSTIC_COLUMNS)
 
 
+def assign_coordinate_sample_roles(passages: pd.DataFrame) -> pd.DataFrame:
+    """Label KML provenance without turning it into a detection time window."""
+    labeled = passages.copy()
+    discovery = (
+        (labeled["对象"] == DISCOVERY_SAMPLE[0])
+        & (pd.to_numeric(labeled["圈次"], errors="coerce") == DISCOVERY_SAMPLE[1])
+    )
+    labeled["样本性质/验证角色"] = np.where(
+        discovery,
+        DISCOVERY_ROLE,
+        REPLICATION_ROLE,
+    )
+    return labeled
+
+
+def coordinate_recurrence_summary(passages: pd.DataFrame) -> pd.DataFrame:
+    """Summarize all passages and the independent replication subset separately."""
+    scopes = [
+        ("全部坐标段通过", passages),
+        (
+            "独立重复验证",
+            passages[passages["样本性质/验证角色"] == REPLICATION_ROLE],
+        ),
+    ]
+    rows = []
+    for scope, frame in scopes:
+        rows.append(
+            {
+                "统计口径": scope,
+                "样本数": int(len(frame)),
+                "定位解中断数": int(frame["是否定位解中断"].astype(bool).sum()),
+                "异常段重叠数": int(frame["是否异常段重叠"].astype(bool).sum()),
+                "完整通过数": int(frame["是否完整通过坐标段"].astype(bool).sum()),
+                "末端截断数": int((~frame["是否完整通过坐标段"].astype(bool)).sum()),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def build_coordinate_passage_outputs(
     trajectories: dict[str, pd.DataFrame],
     loop,
@@ -734,8 +797,10 @@ def build_coordinate_passage_outputs(
     solution_frames_by_vehicle: dict[str, pd.DataFrame],
     matched_by_vehicle: dict[str, pd.DataFrame],
     anomaly_detail: pd.DataFrame,
+    obs_files=None,
 ) -> pd.DataFrame:
     """Find each vehicle/lap passage by coordinates and persist enriched diagnostics."""
+    rinex_summaries = ensure_coordinate_rinex_summaries(rinex_summaries, obs_files)
     start_lonlat, end_lonlat = load_occlusion_coordinate_segment()
     common_zero_station = main_formal_start_station(trajectories, loop)
     per_vehicle = []
@@ -767,6 +832,11 @@ def build_coordinate_passage_outputs(
     ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
     enriched.to_csv(
         ANOMALY_REPORT_DIR / "环形道_遮挡候选坐标段_三车每圈通过诊断.csv",
+        index=False,
+        encoding="utf-8-sig",
+    )
+    coordinate_recurrence_summary(enriched).to_csv(
+        ANOMALY_REPORT_DIR / "环形道_遮挡候选坐标段_重复验证统计.csv",
         index=False,
         encoding="utf-8-sig",
     )

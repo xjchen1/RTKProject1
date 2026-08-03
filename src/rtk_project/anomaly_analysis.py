@@ -7,6 +7,12 @@ import numpy as np
 import pandas as pd
 
 
+# The real coordinate segment contains a maximum 26 s positioning gap. A 9 s
+# margin keeps that interrupted traversal together without allowing arbitrary
+# cross-visit endpoint pairing.
+MAX_VISIT_GAP_S = 35.0
+
+
 @dataclass(frozen=True)
 class AnomalyRules:
     distance_threshold_m: float = 5.0
@@ -203,8 +209,10 @@ def coordinate_corridor_mask(
     endpoint_extension_m: float = 10.0,
 ):
     """Return points inside a buffered finite corridor between two endpoints."""
-    if lateral_buffer_m < 0 or endpoint_extension_m < 0:
-        raise ValueError("corridor buffers must be non-negative")
+    lateral_buffer_m = _positive_finite("lateral_buffer_m", lateral_buffer_m)
+    endpoint_extension_m = _positive_finite(
+        "endpoint_extension_m", endpoint_extension_m
+    )
     reference_lon = (float(start_lonlat[0]) + float(end_lonlat[0])) / 2.0
     reference_lat = (float(start_lonlat[1]) + float(end_lonlat[1])) / 2.0
     px, py = _local_xy(lon, lat, reference_lon, reference_lat)
@@ -224,7 +232,7 @@ def coordinate_corridor_mask(
     finite = np.isfinite(px) & np.isfinite(py)
     return (
         finite
-        & (cross_m <= lateral_buffer_m)
+        & (cross_m <= lateral_buffer_m + 1e-9)
         & (along_m >= -endpoint_extension_m)
         & (along_m <= length_m + endpoint_extension_m)
     )
@@ -236,6 +244,13 @@ def _endpoint_distance_m(lon, lat, endpoint):
     return np.hypot(x, y)
 
 
+def _positive_finite(name: str, value) -> float:
+    numeric = float(value)
+    if not np.isfinite(numeric) or numeric <= 0:
+        raise ValueError(f"{name} must be a positive finite number")
+    return numeric
+
+
 def find_coordinate_segment_passes(
     vehicle: str,
     trajectory: pd.DataFrame,
@@ -245,7 +260,7 @@ def find_coordinate_segment_passes(
     endpoint_tolerance_m: float = 30.0,
     lateral_buffer_m: float = 20.0,
     endpoint_extension_m: float = 10.0,
-    maximum_visit_gap_s: float = 35.0,
+    maximum_visit_gap_s: float = MAX_VISIT_GAP_S,
     maximum_passage_duration_s: float = 120.0,
     minimum_partial_progress_fraction: float = 0.25,
 ) -> pd.DataFrame:
@@ -259,13 +274,27 @@ def find_coordinate_segment_passes(
         raise ValueError("trajectory must contain lon and lat columns")
     if not isinstance(trajectory.index, pd.DatetimeIndex) or trajectory.index.hasnans:
         raise ValueError("trajectory index must be a NaT-free DatetimeIndex")
+    endpoint_tolerance_m = _positive_finite(
+        "endpoint_tolerance_m", endpoint_tolerance_m
+    )
+    lateral_buffer_m = _positive_finite("lateral_buffer_m", lateral_buffer_m)
+    endpoint_extension_m = _positive_finite(
+        "endpoint_extension_m", endpoint_extension_m
+    )
+    maximum_visit_gap_s = _positive_finite(
+        "maximum_visit_gap_s", maximum_visit_gap_s
+    )
+    maximum_passage_duration_s = _positive_finite(
+        "maximum_passage_duration_s", maximum_passage_duration_s
+    )
+    minimum_partial_progress_fraction = float(minimum_partial_progress_fraction)
     if (
-        endpoint_tolerance_m < 0
-        or maximum_visit_gap_s <= 0
-        or maximum_passage_duration_s <= 0
+        not np.isfinite(minimum_partial_progress_fraction)
         or not 0 < minimum_partial_progress_fraction < 1
     ):
-        raise ValueError("passage tolerances must be positive")
+        raise ValueError(
+            "minimum_partial_progress_fraction must be a finite fraction between 0 and 1"
+        )
 
     # Validate the segment even when the trajectory or lap list is empty.
     coordinate_corridor_mask(
@@ -300,8 +329,20 @@ def find_coordinate_segment_passes(
         )
         start_distance = _endpoint_distance_m(lon, lat, start_lonlat)
         end_distance = _endpoint_distance_m(lon, lat, end_lonlat)
-        start_candidates = np.flatnonzero(start_distance <= endpoint_tolerance_m)
-        end_candidates = np.flatnonzero(end_distance <= endpoint_tolerance_m)
+        endpoint_zone = coordinate_corridor_mask(
+            lon,
+            lat,
+            start_lonlat,
+            end_lonlat,
+            lateral_buffer_m=lateral_buffer_m,
+            endpoint_extension_m=endpoint_tolerance_m,
+        )
+        start_candidates = np.flatnonzero(
+            endpoint_zone & (start_distance <= endpoint_tolerance_m)
+        )
+        end_candidates = np.flatnonzero(
+            endpoint_zone & (end_distance <= endpoint_tolerance_m)
+        )
         visit_mask = corridor.copy()
         visit_mask[start_candidates] = True
         visit_mask[end_candidates] = True
@@ -375,7 +416,14 @@ def find_coordinate_segment_passes(
                 )[0]
             )
             minimum_progress_m = segment_length_m * minimum_partial_progress_fraction
-            for visit in visits:
+            terminal_visit = visits[-1] if visits else np.asarray([], dtype=int)
+            terminal_visit_is_track_end = bool(
+                len(terminal_visit)
+                and terminal_visit[-1] == len(window) - 1
+                and len(ordered)
+                and pd.Timestamp(window.index[-1]) == pd.Timestamp(ordered.index[-1])
+            )
+            for visit in [terminal_visit] if terminal_visit_is_track_end else []:
                 visit_start_candidates = np.intersect1d(start_candidates, visit, assume_unique=True)
                 visit_end_candidates = np.intersect1d(end_candidates, visit, assume_unique=True)
                 for near_pos in visit_start_candidates:

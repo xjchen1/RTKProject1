@@ -332,6 +332,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertEqual(row["定位解最大间隔_s"], 1.0)
         self.assertFalse(row["是否定位解中断"])
         self.assertEqual(row["定位解Q分布"], "Q1:2;Q2:2;Q5:2")
+        self.assertEqual(row["样本性质/验证角色"], "重复验证样本")
 
     def test_report_writes_coordinate_passage_diagnostics_under_anomaly_directory(self):
         self.assertIn("环形道_遮挡候选坐标段_三车每圈通过诊断.csv", self.source)
@@ -368,6 +369,85 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertEqual(rows["主站"][0]["累计里程_m"], 0.0)
         self.assertEqual(rows["从站1"][0]["累计里程_m"], 20.0)
         self.assertEqual(rows["从站2"][0]["累计里程_m"], -15.0)
+
+    def test_no_anomaly_coordinate_path_loads_rinex_once_and_does_not_key_error(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        start = pd.Timestamp("2026-04-16 07:18:00")
+        index = pd.date_range(start, periods=2, freq="s")
+        rinex = pd.DataFrame(
+            {"gps_l1_doppler_usable_count": [5, 5]}, index=index
+        )
+        loaded = {"主站": rinex}
+
+        with patch.object(
+            report, "load_formal_rinex_summaries", return_value=loaded
+        ) as loader:
+            summaries = report.ensure_coordinate_rinex_summaries({}, {"主站": "mock.obs"})
+            same_summaries = report.ensure_coordinate_rinex_summaries(
+                summaries, {"主站": "mock.obs"}
+            )
+
+        self.assertIs(summaries, loaded)
+        self.assertIs(same_summaries, loaded)
+        loader.assert_called_once_with({"主站": "mock.obs"})
+
+        passages = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "圈次": 1,
+                    "进入时间": index[0],
+                    "离开时间": index[1],
+                    "通过时长_s": 1.0,
+                    "通过历元数": 2,
+                    "走廊内有效历元数": 2,
+                    "定位解最大间隔_s": 1.0,
+                    "是否定位解中断": False,
+                    "起点最近距离_m": 0.0,
+                    "终点最近距离_m": 0.0,
+                    "是否完整通过坐标段": True,
+                }
+            ]
+        )
+        solution = pd.DataFrame({"Q": [5, 5]}, index=index)
+        matched = pd.DataFrame({"distance_m": [1.0, 2.0]}, index=index)
+        doppler = pd.DataFrame({"doppler_speed_kmh": [30.0, 30.0]}, index=index)
+        result = report.enrich_coordinate_passages(
+            passages,
+            summaries,
+            {"主站": solution},
+            {"主站": matched},
+            pd.DataFrame(),
+            {"主站": doppler},
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertFalse(result.iloc[0]["是否异常段重叠"])
+
+    def test_discovery_sample_is_excluded_from_independent_recurrence_statistics(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        rows = []
+        for vehicle in ["主站", "从站1", "从站2"]:
+            for lap in [1, 2, 3]:
+                rows.append(
+                    {
+                        "对象": vehicle,
+                        "圈次": lap,
+                        "是否定位解中断": True,
+                        "是否异常段重叠": vehicle != "主站" or lap != 2,
+                        "是否完整通过坐标段": not (vehicle == "从站1" and lap == 3),
+                    }
+                )
+        passages = report.assign_coordinate_sample_roles(pd.DataFrame(rows))
+
+        discovery = passages[passages["样本性质/验证角色"] == "发现样本"]
+        summary = report.coordinate_recurrence_summary(passages).set_index("统计口径")
+
+        self.assertEqual(discovery[["对象", "圈次"]].values.tolist(), [["主站", 2]])
+        self.assertEqual(int(summary.loc["全部坐标段通过", "样本数"]), 9)
+        self.assertEqual(int(summary.loc["独立重复验证", "样本数"]), 8)
+        self.assertEqual(int(summary.loc["独立重复验证", "定位解中断数"]), 8)
+        self.assertEqual(int(summary.loc["独立重复验证", "异常段重叠数"]), 8)
 
 
 if __name__ == "__main__":
