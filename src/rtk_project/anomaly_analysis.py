@@ -149,10 +149,9 @@ def continuity_metrics(
 ) -> dict[str, object]:
     """Measure epoch continuity inside a requested window.
 
-    The requested window is clipped to the source's observed coverage before
-    theoretical epochs are counted. This prevents padding outside a source file
-    from being reported as missing, while still counting missing epochs at a
-    window boundary when the source is known to cover both sides of it.
+    The theoretical count always covers the complete requested window. Missing
+    epochs at the window boundaries affect completeness, but only gaps between
+    adjacent observed epochs can count as interruptions.
     """
     requested_start = pd.Timestamp(start)
     requested_end = pd.Timestamp(end)
@@ -167,33 +166,15 @@ def continuity_metrics(
     if not np.isfinite(nominal_interval_s) or nominal_interval_s <= 0:
         raise ValueError("nominal_interval_s must be a positive finite number")
 
-    if timestamps.empty:
-        effective_start = pd.NaT
-        effective_end = pd.NaT
-        window = timestamps
-        expected = 0
-    else:
-        effective_start = max(requested_start, pd.Timestamp(timestamps[0]))
-        effective_end = min(requested_end, pd.Timestamp(timestamps[-1]))
-        if effective_end < effective_start:
-            effective_start = pd.NaT
-            effective_end = pd.NaT
-            window = timestamps[:0]
-            expected = 0
-        else:
-            window = timestamps[(timestamps >= effective_start) & (timestamps <= effective_end)]
-            span_s = (effective_end - effective_start).total_seconds()
-            expected = int(np.floor(span_s / nominal_interval_s + 1e-9)) + 1
+    effective_start = requested_start
+    effective_end = requested_end
+    window = timestamps[(timestamps >= requested_start) & (timestamps <= requested_end)]
+    span_s = (requested_end - requested_start).total_seconds()
+    expected = int(np.floor(span_s / nominal_interval_s + 1e-9)) + 1
 
     diffs = pd.Series(window).diff().dt.total_seconds().dropna()
-    break_threshold_s = nominal_interval_s * 1.5
+    break_threshold_s = max(2.0, nominal_interval_s * 1.5)
     interruption_count = int((diffs > break_threshold_s).sum())
-    boundary_tolerance_s = nominal_interval_s * 0.5
-    if len(window) and not pd.isna(effective_start):
-        if (pd.Timestamp(window[0]) - effective_start).total_seconds() > boundary_tolerance_s:
-            interruption_count += 1
-        if (effective_end - pd.Timestamp(window[-1])).total_seconds() > boundary_tolerance_s:
-            interruption_count += 1
 
     actual = int(len(window))
     missing = max(expected - actual, 0)

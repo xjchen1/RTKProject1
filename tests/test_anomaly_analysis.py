@@ -215,12 +215,14 @@ class ContinuityTests(unittest.TestCase):
         empty = anomaly_analysis.continuity_metrics(pd.DatetimeIndex([]), start, end)
         single = anomaly_analysis.continuity_metrics(pd.DatetimeIndex([start]), start, end)
 
-        self.assertEqual(empty["理论历元数"], 0)
+        self.assertEqual(empty["理论历元数"], 6)
         self.assertEqual(empty["实际历元数"], 0)
-        self.assertTrue(pd.isna(empty["完整率_pct"]))
-        self.assertEqual(single["理论历元数"], 1)
+        self.assertEqual(empty["完整率_pct"], 0.0)
+        self.assertEqual(empty["缺失历元数"], 6)
+        self.assertEqual(single["理论历元数"], 6)
         self.assertEqual(single["实际历元数"], 1)
-        self.assertEqual(single["缺失历元数"], 0)
+        self.assertAlmostEqual(single["完整率_pct"], 100.0 / 6.0)
+        self.assertEqual(single["缺失历元数"], 5)
 
     def test_sorts_and_deduplicates_timestamps(self):
         start = pd.Timestamp("2026-04-16 07:20:00")
@@ -234,7 +236,7 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(result["缺失历元数"], 0)
         self.assertEqual(result["中断次数"], 0)
 
-    def test_clips_requested_window_to_source_coverage(self):
+    def test_keeps_full_requested_window_outside_source_coverage(self):
         coverage_start = pd.Timestamp("2026-04-16 07:20:02")
         times = pd.date_range(coverage_start, periods=4, freq="s")
 
@@ -245,10 +247,10 @@ class ContinuityTests(unittest.TestCase):
             1.0,
         )
 
-        self.assertEqual(result["有效窗口开始"], coverage_start)
-        self.assertEqual(result["有效窗口结束"], times[-1])
-        self.assertEqual(result["理论历元数"], 4)
-        self.assertEqual(result["缺失历元数"], 0)
+        self.assertEqual(result["有效窗口开始"], coverage_start - pd.Timedelta(seconds=10))
+        self.assertEqual(result["有效窗口结束"], coverage_start + pd.Timedelta(seconds=10))
+        self.assertEqual(result["理论历元数"], 21)
+        self.assertEqual(result["缺失历元数"], 17)
 
     def test_counts_missing_epochs_at_both_window_boundaries(self):
         start = pd.Timestamp("2026-04-16 07:20:00")
@@ -263,7 +265,7 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(result["理论历元数"], 6)
         self.assertEqual(result["实际历元数"], 4)
         self.assertEqual(result["缺失历元数"], 2)
-        self.assertEqual(result["中断次数"], 2)
+        self.assertEqual(result["中断次数"], 0)
 
     def test_respects_subsecond_nominal_interval(self):
         start = pd.Timestamp("2026-04-16 07:20:00")
@@ -274,7 +276,43 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(result["理论历元数"], 4)
         self.assertEqual(result["缺失历元数"], 1)
         self.assertEqual(result["最大时间间隔_s"], 1.0)
-        self.assertEqual(result["中断次数"], 1)
+        self.assertEqual(result["中断次数"], 0)
+
+    def test_exactly_two_second_gap_is_not_an_interruption(self):
+        start = pd.Timestamp("2026-04-16 07:20:00")
+        times = pd.DatetimeIndex([start, start + pd.Timedelta(seconds=2)])
+
+        result = anomaly_analysis.continuity_metrics(times, start, start + pd.Timedelta(seconds=2), 1.0)
+
+        self.assertEqual(result["最大时间间隔_s"], 2.0)
+        self.assertEqual(result["中断次数"], 0)
+        self.assertEqual(result["缺失历元数"], 1)
+
+    def test_diagnosis_keeps_full_padding_at_source_end(self):
+        anomaly_time = pd.Timestamp("2026-04-16 07:45:00")
+        detail = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "异常类型": "短时异常段",
+                    "开始时间": anomaly_time,
+                    "结束时间": anomaly_time,
+                }
+            ]
+        )
+        source_times = pd.date_range(anomaly_time - pd.Timedelta(seconds=30), anomaly_time, freq="s")
+
+        result = anomaly_analysis.diagnose_continuity_windows(
+            detail,
+            {"主站": pd.DataFrame(index=source_times)},
+            {"主站": source_times},
+            padding_s=30,
+        )
+
+        self.assertEqual(result.iloc[0]["RINEX_理论历元数"], 61)
+        self.assertEqual(result.iloc[0]["RINEX_实际历元数"], 31)
+        self.assertEqual(result.iloc[0]["RINEX_缺失历元数"], 30)
+        self.assertEqual(result.iloc[0]["RINEX_中断次数"], 0)
 
     def test_distinguishes_all_rinex_and_solution_continuity_outcomes(self):
         anomaly_start = pd.Timestamp("2026-04-16 07:20:02")
