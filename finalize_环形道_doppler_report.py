@@ -20,7 +20,7 @@ SOURCE_DOCX = Path(
     "/Users/chenxingjian/Downloads/"
     "环形道正式运动段电子地图匹配实验报告_Doppler速度修订_基线Doppler图替换.docx"
 )
-OUTPUT_DOCX = REPORT_DIR / "环形道正式运动段电子地图匹配实验报告_Doppler速度修订_最终版.docx"
+OUTPUT_DOCX = REPORT_DIR / "环形道正式运动段电子地图匹配实验报告_Doppler速度修订_legacy_finalize.docx"
 SCOPE_FIGURE = REPORT_DIR / "环形道_实验时段划分与沿线相对位置零点_三车Doppler速度.png"
 BASELINE_FIGURE = REPORT_DIR / "环形道_正式运动段基线长度与Doppler速度随时间变化.png"
 

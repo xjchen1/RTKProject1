@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor
 from itertools import repeat
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
@@ -91,8 +92,8 @@ FORMAL_BASELINE_DIR = REPORT_ROOT / "formal_motion_baseline_validation"
 FORMAL_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_baseline_validation"
 MAP_VALIDATION_DIR = REPORT_ROOT / "map_validation"
 MAP_VALIDATION_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "map_validation"
-REPORT_MD = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告.md"
-REPORT_DOCX = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告.docx"
+REPORT_MD = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_异常数据分析修订版.md"
+REPORT_DOCX = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_异常数据分析修订版.docx"
 
 PERSISTENT_COLORS = {
     "主站": "#d62728",
@@ -286,6 +287,7 @@ def main() -> int:
     )
     REPORT_MD.write_text(report, encoding="utf-8")
     markdown_to_docx(REPORT_MD, REPORT_DOCX)
+    validate_final_report_artifacts(REPORT_MD, REPORT_DOCX)
     return 0
 
 
@@ -2629,6 +2631,93 @@ def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
         i += 1
     docx_path.parent.mkdir(parents=True, exist_ok=True)
     document.save(docx_path)
+
+
+def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dict:
+    """Fail fast when the final report silently loses required content or media."""
+    markdown = markdown_path.read_text(encoding="utf-8")
+    required_markdown = (
+        "## 3. 异常数据分析",
+        "## 4. 方法与数学模型",
+        "短时异常段",
+        "持续异常段",
+        "发现样本",
+        "Doppler 速度的基本观测方程",
+        "公式（14）：v_Doppler",
+    )
+    missing = [text for text in required_markdown if text not in markdown]
+    if missing:
+        raise ValueError(f"最终报告缺少必需内容: {missing}")
+    if "独立验证统计" not in markdown and "独立重复验证统计" not in markdown:
+        raise ValueError("最终报告缺少独立验证统计说明")
+    forbidden = [term for term in ("重点核查段", "重点核查") if term in markdown]
+    if forbidden:
+        raise ValueError(f"最终报告仍包含旧术语: {forbidden}")
+
+    section_three = markdown.index("## 3. 异常数据分析")
+    section_four = markdown.index("## 4. 方法与数学模型")
+    doppler_formula = markdown.index("Doppler 速度的基本观测方程")
+    if not section_three < section_four < doppler_formula:
+        raise ValueError("章节顺序错误，或 Doppler 公式未位于第4章")
+    next_section = re.search(r"^## [5-9]\. ", markdown[doppler_formula:], flags=re.MULTILINE)
+    if next_section is None:
+        next_section_position = len(markdown)
+    else:
+        next_section_position = doppler_formula + next_section.start()
+    if markdown.index("公式（14）：v_Doppler") >= next_section_position:
+        raise ValueError("Doppler 水平速度公式未位于第4章")
+
+    markdown_table_count = sum(
+        1 for line in markdown.splitlines() if re.fullmatch(r"\|(?:\s*:?-{3,}:?\s*\|)+", line)
+    )
+    markdown_image_count = sum(
+        1
+        for line in markdown.splitlines()
+        if line.strip().startswith("![") and "](" in line and line.strip().endswith(")")
+    )
+    if markdown_table_count != 10 or markdown_image_count != 18:
+        raise ValueError(
+            f"Markdown结构数量错误: 表格={markdown_table_count}, 图片={markdown_image_count}"
+        )
+
+    try:
+        with ZipFile(docx_path, "r") as package:
+            bad_member = package.testzip()
+            if bad_member is not None:
+                raise ValueError(f"DOCX包内容损坏: {bad_member}")
+            if "word/document.xml" not in package.namelist():
+                raise ValueError("DOCX包缺少 word/document.xml")
+    except BadZipFile as exc:
+        raise ValueError("DOCX不是完整的 ZIP 包") from exc
+
+    document = Document(docx_path)
+    docx_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    docx_section_three = docx_text.index("3. 异常数据分析")
+    docx_section_four = docx_text.index("4. 方法与数学模型")
+    docx_formula = docx_text.index("Doppler 速度的基本观测方程")
+    if not docx_section_three < docx_section_four < docx_formula:
+        raise ValueError("DOCX章节或 Doppler 公式顺序错误")
+    if len(document.tables) != 10 or len(document.inline_shapes) != 18:
+        raise ValueError(
+            f"DOCX结构数量错误: 表格={len(document.tables)}, 图片={len(document.inline_shapes)}"
+        )
+
+    resolved_image_relationships = 0
+    for shape in document.inline_shapes:
+        relationship_id = shape._inline.graphic.graphicData.pic.blipFill.blip.embed
+        if not relationship_id or relationship_id not in document.part.related_parts:
+            raise ValueError("DOCX图片引用缺少关系")
+        related_part = document.part.related_parts[relationship_id]
+        if not getattr(related_part, "blob", b""):
+            raise ValueError(f"DOCX图片关系 {relationship_id} 指向空内容")
+        resolved_image_relationships += 1
+
+    return {
+        "表格数": len(document.tables),
+        "图片数": len(document.inline_shapes),
+        "图片关系数": resolved_image_relationships,
+        "DOCX包完整": True,
+    }
 
 
 def add_markdown_table(
