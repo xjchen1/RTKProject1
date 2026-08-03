@@ -573,7 +573,13 @@ def plot_continuity_diagnosis(diagnosis: pd.DataFrame) -> Path:
             label="定位解最大间隔",
         )
         bottom.set_ylim(bottom=0)
-        bottom.xaxis.set_major_locator(mticker.MaxNLocator(nbins=8, integer=True))
+        segment_ticks = np.unique(
+            np.rint(np.linspace(1, len(current), min(8, len(current)))).astype(int)
+        )
+        for ax in (top, bottom):
+            ax.set_xlim(0.5, len(current) + 0.5)
+            ax.set_xticks(segment_ticks)
+        top.tick_params(axis="x", labelbottom=False)
         bottom.grid(True, alpha=0.25)
     axes[0, 0].set_ylabel("完整率（%）")
     axes[1, 0].set_ylabel("最大时间间隔（s）")
@@ -581,7 +587,7 @@ def plot_continuity_diagnosis(diagnosis: pd.DataFrame) -> Path:
         ax.set_xlabel("该车异常段序号")
     legend_handles = []
     legend_labels = []
-    for ax in (axes[0, 0], axes[1, 0]):
+    for ax in axes.flat:
         handles, labels = ax.get_legend_handles_labels()
         for handle, label in zip(handles, labels):
             if label not in legend_labels:

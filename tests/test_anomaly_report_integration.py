@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import call, patch
 
 import matplotlib.image as mpimg
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -581,6 +582,72 @@ class AnomalyArtifactTests(unittest.TestCase):
 
             self.assertTrue(output.exists())
             self.assertGreater(output.stat().st_size, 10_000)
+
+    def test_continuity_legend_uses_first_nonempty_vehicle_axes(self):
+        report = self.report
+        diagnosis = pd.DataFrame(
+            {
+                "对象": ["从站1", "从站1"],
+                "异常开始": pd.date_range("2026-04-16 07:20:00", periods=2, freq="min"),
+                "RINEX_完整率_pct": [100.0, 95.0],
+                "定位解_完整率_pct": [90.0, 80.0],
+                "RINEX_最大时间间隔_s": [1.0, 2.0],
+                "定位解_最大时间间隔_s": [3.0, 4.0],
+            }
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(report, "ANOMALY_REPORT_DIR", Path(temp_dir)),
+                patch.object(report.plt, "close"),
+            ):
+                report.plot_continuity_diagnosis(diagnosis)
+                figure = report.plt.gcf()
+        try:
+            labels = [text.get_text() for text in figure.legends[0].get_texts()]
+            self.assertEqual(
+                labels,
+                [
+                    "RINEX完整率",
+                    "定位解完整率",
+                    "100% 基线",
+                    "RINEX最大间隔",
+                    "定位解最大间隔",
+                ],
+            )
+        finally:
+            plt.close(figure)
+
+    def test_continuity_segment_axis_starts_at_one_without_zero_tick(self):
+        report = self.report
+        segment_count = 5
+        diagnosis = pd.DataFrame(
+            {
+                "对象": ["从站1"] * segment_count,
+                "异常开始": pd.date_range(
+                    "2026-04-16 07:20:00", periods=segment_count, freq="min"
+                ),
+                "RINEX_完整率_pct": [100.0] * segment_count,
+                "定位解_完整率_pct": [90.0] * segment_count,
+                "RINEX_最大时间间隔_s": [1.0] * segment_count,
+                "定位解_最大时间间隔_s": [3.0] * segment_count,
+            }
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(report, "ANOMALY_REPORT_DIR", Path(temp_dir)),
+                patch.object(report.plt, "close"),
+            ):
+                report.plot_continuity_diagnosis(diagnosis)
+                figure = report.plt.gcf()
+        try:
+            rover1_top = figure.axes[1]
+            rover1_bottom = figure.axes[4]
+            self.assertEqual(rover1_top.get_xlim(), (0.5, segment_count + 0.5))
+            self.assertEqual(rover1_bottom.get_xlim(), (0.5, segment_count + 0.5))
+            self.assertNotIn(0.0, rover1_bottom.get_xticks().tolist())
+            self.assertTrue(all(not label.get_visible() for label in rover1_top.get_xticklabels()))
+        finally:
+            plt.close(figure)
 
 
 if __name__ == "__main__":
