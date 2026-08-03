@@ -28,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Solve rover/base trajectories separately from raw RINEX files"
     )
     parser.add_argument("--config", default=str(ROOT / "rtk_config.json"), help="Path to config JSON")
-;    parser.add_argument("--engine-bin", help="Path to rnx2rtkp binary, overrides config")
+    parser.add_argument("--engine-bin", help="Path to rnx2rtkp binary, overrides config")
 
     parser.add_argument("--rover-obs", help="Rover observation file")
     parser.add_argument("--rover-nav", help="Rover navigation file")
