@@ -28,7 +28,10 @@ if str(SRC) not in sys.path:
 
 from rtk_project.anomaly_analysis import (  # noqa: E402
     anomaly_mask,
+    build_rinex_epoch_summary,
+    common_satellite_metrics,
     detect_anomaly_segments,
+    diagnose_continuity_windows,
     persistent_intervals_by_vehicle,
     summarize_anomaly_segments,
 )
@@ -48,6 +51,7 @@ from rtk_project.map_validation import (  # noqa: E402
     lonlat_to_xy,
 )
 from generate_环形道_single_base_report import build_main_loop, project_to_loop  # noqa: E402
+from compute_环形道_doppler_velocity import OBS_FILES  # noqa: E402
 
 
 START = "2026-04-16 07:11:31"
@@ -125,6 +129,10 @@ def main() -> int:
     focus_exclusion_summary, exclusion_detail, filtered_matched_by_vehicle, intervals_by_vehicle = build_anomaly_outputs(
         matched_by_vehicle,
         fixed_centerline_pieces,
+    )
+    build_rinex_continuity_outputs(
+        exclusion_detail,
+        {vehicle: trajectory.index for vehicle, trajectory in full_period_trajectories.items()},
     )
     speed_summary, projected_speed_summary, speed_stage_summary = build_speed_and_lap_outputs(
         main_loop,
@@ -348,6 +356,63 @@ def build_anomaly_outputs(matched_by_vehicle, reference_track_pieces):
     )
     plot_focus_exclusion_improvement(summary)
     return summary, detail, filtered_by_vehicle, intervals_by_vehicle
+
+
+def enrich_rinex_diagnosis(
+    diagnosis: pd.DataFrame,
+    summaries: dict[str, pd.DataFrame],
+    padding_s: float = 30,
+) -> pd.DataFrame:
+    """Add per-window RINEX quality and base-rover shared-satellite fields."""
+    rows = []
+    for _, row in diagnosis.iterrows():
+        vehicle = row["对象"]
+        start = pd.Timestamp(row["异常开始"]) - pd.Timedelta(seconds=padding_s)
+        end = pd.Timestamp(row["异常结束"]) + pd.Timedelta(seconds=padding_s)
+        window = summaries[vehicle].loc[start:end]
+        enriched = row.to_dict()
+        enriched.update(
+            {
+                "观测卫星数最小": int(window["satellite_count"].min()) if len(window) else 0,
+                "观测卫星数中位数": float(window["satellite_count"].median()) if len(window) else np.nan,
+                "SNR中位数_dBHz": float(window["snr_median_dbhz"].median()) if len(window) else np.nan,
+                "Doppler可用卫星数最小": (
+                    int(window["gps_l1_doppler_usable_count"].min()) if len(window) else 0
+                ),
+            }
+        )
+        if vehicle != "主站":
+            enriched.update(common_satellite_metrics(summaries["主站"], summaries[vehicle], start, end))
+        rows.append(enriched)
+    return pd.DataFrame(rows)
+
+
+def build_rinex_continuity_outputs(
+    anomaly_detail: pd.DataFrame,
+    solution_times_by_vehicle: dict[str, pd.DatetimeIndex],
+    obs_files=None,
+) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
+    """Build and persist RINEX/solution diagnostics for every anomaly segment."""
+    if obs_files is None:
+        obs_files = OBS_FILES
+    summaries = {
+        vehicle: build_rinex_epoch_summary(obs_files[vehicle])
+        for vehicle in ["主站", "从站1", "从站2"]
+    }
+    diagnosis = diagnose_continuity_windows(
+        anomaly_detail,
+        summaries,
+        solution_times_by_vehicle,
+        padding_s=30,
+    )
+    enriched = enrich_rinex_diagnosis(diagnosis, summaries, padding_s=30)
+    ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    enriched.to_csv(
+        ANOMALY_REPORT_DIR / "环形道_正式运动段_异常段_RINEX与定位解连续性.csv",
+        index=False,
+        encoding="utf-8-sig",
+    )
+    return enriched, summaries
 
 
 def persistent_interval_text(vehicle: str, intervals_by_vehicle) -> str:

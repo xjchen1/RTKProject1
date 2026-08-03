@@ -1,6 +1,9 @@
 import unittest
+from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
+import xarray as xr
 import rtk_project.anomaly_analysis as anomaly_analysis
 
 from rtk_project.anomaly_analysis import (
@@ -179,6 +182,201 @@ class AnomalySummaryTests(unittest.TestCase):
                 )
             ],
         )
+
+
+class ContinuityTests(unittest.TestCase):
+    def test_reports_missing_epochs_and_max_gap_for_one_hz_data(self):
+        times = pd.DatetimeIndex(
+            [
+                "2026-04-16 07:20:00",
+                "2026-04-16 07:20:01",
+                "2026-04-16 07:20:04",
+                "2026-04-16 07:20:05",
+            ]
+        )
+
+        result = anomaly_analysis.continuity_metrics(
+            times,
+            pd.Timestamp("2026-04-16 07:20:00"),
+            pd.Timestamp("2026-04-16 07:20:05"),
+            1.0,
+        )
+
+        self.assertEqual(result["理论历元数"], 6)
+        self.assertEqual(result["实际历元数"], 4)
+        self.assertEqual(result["缺失历元数"], 2)
+        self.assertEqual(result["最大时间间隔_s"], 3.0)
+        self.assertEqual(result["中断次数"], 1)
+
+    def test_empty_and_single_epoch_inputs_are_safe(self):
+        start = pd.Timestamp("2026-04-16 07:20:00")
+        end = pd.Timestamp("2026-04-16 07:20:05")
+
+        empty = anomaly_analysis.continuity_metrics(pd.DatetimeIndex([]), start, end)
+        single = anomaly_analysis.continuity_metrics(pd.DatetimeIndex([start]), start, end)
+
+        self.assertEqual(empty["理论历元数"], 0)
+        self.assertEqual(empty["实际历元数"], 0)
+        self.assertTrue(pd.isna(empty["完整率_pct"]))
+        self.assertEqual(single["理论历元数"], 1)
+        self.assertEqual(single["实际历元数"], 1)
+        self.assertEqual(single["缺失历元数"], 0)
+
+    def test_sorts_and_deduplicates_timestamps(self):
+        start = pd.Timestamp("2026-04-16 07:20:00")
+        times = pd.DatetimeIndex(
+            [start + pd.Timedelta(seconds=2), start, start + pd.Timedelta(seconds=1), start]
+        )
+
+        result = anomaly_analysis.continuity_metrics(times, start, start + pd.Timedelta(seconds=2), 1.0)
+
+        self.assertEqual(result["实际历元数"], 3)
+        self.assertEqual(result["缺失历元数"], 0)
+        self.assertEqual(result["中断次数"], 0)
+
+    def test_clips_requested_window_to_source_coverage(self):
+        coverage_start = pd.Timestamp("2026-04-16 07:20:02")
+        times = pd.date_range(coverage_start, periods=4, freq="s")
+
+        result = anomaly_analysis.continuity_metrics(
+            times,
+            coverage_start - pd.Timedelta(seconds=10),
+            coverage_start + pd.Timedelta(seconds=10),
+            1.0,
+        )
+
+        self.assertEqual(result["有效窗口开始"], coverage_start)
+        self.assertEqual(result["有效窗口结束"], times[-1])
+        self.assertEqual(result["理论历元数"], 4)
+        self.assertEqual(result["缺失历元数"], 0)
+
+    def test_counts_missing_epochs_at_both_window_boundaries(self):
+        start = pd.Timestamp("2026-04-16 07:20:00")
+        times = pd.DatetimeIndex(
+            [start - pd.Timedelta(seconds=1)]
+            + [start + pd.Timedelta(seconds=value) for value in range(1, 5)]
+            + [start + pd.Timedelta(seconds=6)]
+        )
+
+        result = anomaly_analysis.continuity_metrics(times, start, start + pd.Timedelta(seconds=5), 1.0)
+
+        self.assertEqual(result["理论历元数"], 6)
+        self.assertEqual(result["实际历元数"], 4)
+        self.assertEqual(result["缺失历元数"], 2)
+        self.assertEqual(result["中断次数"], 2)
+
+    def test_respects_subsecond_nominal_interval(self):
+        start = pd.Timestamp("2026-04-16 07:20:00")
+        times = pd.DatetimeIndex([start, start + pd.Timedelta(seconds=0.5), start + pd.Timedelta(seconds=1.5)])
+
+        result = anomaly_analysis.continuity_metrics(times, start, start + pd.Timedelta(seconds=1.5), 0.5)
+
+        self.assertEqual(result["理论历元数"], 4)
+        self.assertEqual(result["缺失历元数"], 1)
+        self.assertEqual(result["最大时间间隔_s"], 1.0)
+        self.assertEqual(result["中断次数"], 1)
+
+    def test_distinguishes_all_rinex_and_solution_continuity_outcomes(self):
+        anomaly_start = pd.Timestamp("2026-04-16 07:20:02")
+        anomaly_end = pd.Timestamp("2026-04-16 07:20:04")
+        detail = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "异常类型": "持续异常段",
+                    "开始时间": anomaly_start,
+                    "结束时间": anomaly_end,
+                }
+            ]
+        )
+        window_start = anomaly_start - pd.Timedelta(seconds=30)
+        window_end = anomaly_end + pd.Timedelta(seconds=30)
+        continuous = pd.date_range(window_start, window_end, freq="s")
+        interrupted = continuous.delete(slice(20, 24))
+
+        cases = [
+            (continuous, interrupted, "RINEX连续，但定位解中断"),
+            (interrupted, interrupted, "RINEX与定位解均中断"),
+            (continuous, continuous, "RINEX和定位解均连续"),
+            (interrupted, continuous, "RINEX中断，但定位解连续"),
+        ]
+        for rinex_times, solution_times, expected in cases:
+            with self.subTest(expected=expected):
+                rinex = {"主站": pd.DataFrame(index=rinex_times)}
+                solution = {"主站": pd.DatetimeIndex(solution_times)}
+                result = anomaly_analysis.diagnose_continuity_windows(detail, rinex, solution, padding_s=30)
+                self.assertEqual(result.iloc[0]["连续性结论"], expected)
+
+    def test_empty_window_is_not_reported_as_continuous(self):
+        timestamp = pd.Timestamp("2026-04-16 07:20:00")
+        detail = pd.DataFrame(
+            [
+                {
+                    "对象": "主站",
+                    "异常类型": "短时异常段",
+                    "开始时间": timestamp,
+                    "结束时间": timestamp,
+                }
+            ]
+        )
+
+        result = anomaly_analysis.diagnose_continuity_windows(
+            detail,
+            {"主站": pd.DataFrame(index=pd.DatetimeIndex([]))},
+            {"主站": pd.DatetimeIndex([])},
+        )
+
+        self.assertEqual(result.iloc[0]["连续性结论"], "RINEX与定位解均中断")
+
+    def test_common_satellites_use_only_shared_epochs(self):
+        shared = pd.date_range("2026-04-16 07:20:00", periods=2, freq="s")
+        base = pd.DataFrame(
+            {"observed_sats": [("G09",), ("G01", "G02", "R01"), ("G01", "G03")]},
+            index=shared.insert(0, shared[0] - pd.Timedelta(seconds=1)),
+        )
+        rover = pd.DataFrame(
+            {"observed_sats": [("G02", "R01"), ("G01", "G03", "C01"), ("G09",)]},
+            index=shared.append(pd.DatetimeIndex([shared[-1] + pd.Timedelta(seconds=1)])),
+        )
+
+        result = anomaly_analysis.common_satellite_metrics(base, rover, shared.min(), shared.max())
+
+        self.assertEqual(result["共同卫星历元数"], 2)
+        self.assertEqual(result["共同卫星数最小"], 2)
+        self.assertEqual(result["共同卫星数中位数"], 2.0)
+
+    def test_build_rinex_summary_has_unique_ordered_stable_columns(self):
+        times = pd.DatetimeIndex(["2026-04-16 07:20:01", "2026-04-16 07:20:00"])
+        satellites = ["G01", "R01", "C01"]
+        dataset = xr.Dataset(
+            {
+                "C1C": (("time", "sv"), [[1.0, np.nan, 3.0], [1.0, 2.0, np.nan]]),
+                "D1C": (("time", "sv"), [[-10.0, -20.0, -30.0], [-11.0, np.nan, -31.0]]),
+                "S1C": (("time", "sv"), [[35.0, 40.0, 45.0], [29.0, 50.0, 45.0]]),
+            },
+            coords={"time": times, "sv": satellites},
+        )
+
+        with patch("georinex.load", return_value=dataset):
+            result = anomaly_analysis.build_rinex_epoch_summary("fake.obs")
+
+        self.assertTrue(result.index.is_monotonic_increasing)
+        self.assertTrue(result.index.is_unique)
+        self.assertEqual(
+            result.columns.tolist(),
+            [
+                "observed_sats",
+                "satellite_count",
+                "gps_count",
+                "glo_count",
+                "bds_count",
+                "snr_median_dbhz",
+                "snr_p10_dbhz",
+                "gps_l1_doppler_usable_count",
+            ],
+        )
+        self.assertEqual(result.loc[times[0], "gps_l1_doppler_usable_count"], 1)
+        self.assertEqual(result.loc[times[1], "gps_l1_doppler_usable_count"], 0)
 
 
 if __name__ == "__main__":

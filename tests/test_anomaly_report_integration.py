@@ -102,6 +102,52 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertEqual(intervals, {"主站": [], "从站1": [], "从站2": []})
         self.assertEqual({vehicle: len(frame) for vehicle, frame in filtered.items()}, {"主站": 3, "从站1": 3, "从站2": 3})
 
+    def test_enrich_rinex_diagnosis_adds_quality_and_shared_satellite_metrics(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        start = pd.Timestamp("2026-04-16 07:20:00")
+        diagnosis = pd.DataFrame(
+            [
+                {
+                    "对象": "从站1",
+                    "异常类型": "持续异常段",
+                    "异常开始": start,
+                    "异常结束": start + pd.Timedelta(seconds=1),
+                    "连续性结论": "RINEX和定位解均连续",
+                }
+            ]
+        )
+        index = pd.date_range(start - pd.Timedelta(seconds=30), periods=62, freq="s")
+        base = pd.DataFrame(
+            {
+                "observed_sats": [("G01", "G02", "R01")] * len(index),
+                "satellite_count": [3] * len(index),
+                "snr_median_dbhz": [42.0] * len(index),
+                "gps_l1_doppler_usable_count": [2] * len(index),
+            },
+            index=index,
+        )
+        rover = pd.DataFrame(
+            {
+                "observed_sats": [("G02", "R01", "C01")] * len(index),
+                "satellite_count": [3] * len(index),
+                "snr_median_dbhz": [38.0] * len(index),
+                "gps_l1_doppler_usable_count": [1] * len(index),
+            },
+            index=index,
+        )
+
+        result = report.enrich_rinex_diagnosis(diagnosis, {"主站": base, "从站1": rover})
+
+        row = result.iloc[0]
+        self.assertEqual(row["观测卫星数最小"], 3)
+        self.assertEqual(row["SNR中位数_dBHz"], 38.0)
+        self.assertEqual(row["Doppler可用卫星数最小"], 1)
+        self.assertEqual(row["共同卫星历元数"], 62)
+        self.assertEqual(row["共同卫星数最小"], 2)
+
+    def test_report_writes_rinex_and_solution_continuity_csv(self):
+        self.assertIn("环形道_正式运动段_异常段_RINEX与定位解连续性.csv", self.source)
+
 
 if __name__ == "__main__":
     unittest.main()
