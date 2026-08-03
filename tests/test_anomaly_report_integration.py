@@ -26,6 +26,96 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
 
         self.assertEqual(report.ANOMALY_REPORT_DIR, report.REPORT_ROOT / "anomaly_analysis")
 
+    def test_report_section_order_and_terms_match_anomaly_revision(self):
+        source = self.source
+        expected_sections = [
+            '"## 3. 异常数据分析"',
+            '"## 4. 方法与数学模型"',
+            '"## 5. 轨迹地图匹配结果"',
+            '"## 6. 速度特征与速度档划分"',
+            '"## 7. moving base RTK 基线验证结果"',
+            '"## 8. 累计里程差与沿线相对位置"',
+            '"## 9. 讨论与注意事项"',
+        ]
+        offsets = [source.index(section) for section in expected_sections]
+
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertNotIn("重点" + "核查段", source)
+        self.assertNotIn("重点及" + "短时异常", source)
+        self.assertIn("全部异常段", source)
+        self.assertIn("持续异常段", source)
+
+    def test_report_section_uses_dynamic_diagnostics_and_relative_artifacts(self):
+        source = self.source
+        anomaly_start = source.index('"## 3. 异常数据分析"')
+        algorithm_start = source.index('"## 4. 方法与数学模型"')
+        section = source[anomaly_start:algorithm_start]
+
+        for token in (
+            "anomaly_summary_rows(",
+            "continuity_conclusion_text(",
+            "coordinate_passage_conclusion_text(",
+            "coordinate_passage_rows(",
+            "anomaly_analysis/环形道_正式运动段_全部异常段明细.csv",
+            "anomaly_analysis/环形道_正式运动段_异常段_RINEX与定位解连续性.csv",
+            "anomaly_analysis/环形道_遮挡候选坐标段_三车每圈通过诊断.csv",
+        ):
+            self.assertIn(token, section)
+        self.assertNotIn("139 个异常段", source)
+        self.assertNotIn("完整的 9 次通过", source)
+
+    def test_anomaly_summary_rows_are_derived_from_runtime_frame(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        summary = pd.DataFrame(
+            [
+                {"对象": "主站", "短时异常段数": 3, "持续异常段数": 2, "异常区段历元数": 17, "最大垂直股道距离_m": 9.25},
+                {"对象": "从站1", "短时异常段数": 4, "持续异常段数": 0, "异常区段历元数": 8, "最大垂直股道距离_m": 7.5},
+                {"对象": "从站2", "短时异常段数": 5, "持续异常段数": 1, "异常区段历元数": 21, "最大垂直股道距离_m": 12.0},
+            ]
+        )
+
+        rows = report.anomaly_summary_rows(summary)
+
+        self.assertEqual(rows[0], ["主站", "3", "2", "5", "17", "9.250"])
+        self.assertEqual(rows[2], ["从站2", "5", "1", "6", "21", "12.000"])
+
+    def test_continuity_conclusion_counts_runtime_rows_without_new_categories(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        diagnosis = pd.DataFrame(
+            {
+                "RINEX_中断次数": [0, 2, 0],
+                "RINEX_缺失历元数": [0, 1, 0],
+                "定位解_中断次数": [1, 0, 0],
+                "定位解_缺失历元数": [1, 0, 0],
+            }
+        )
+
+        text = report.continuity_conclusion_text(diagnosis)
+
+        self.assertIn("共 3 个异常段", text)
+        self.assertIn("RINEX 原始观测中断 1 段", text)
+        self.assertIn("定位解中断 1 段", text)
+        self.assertIn("诊断项", text)
+        self.assertIn("不改变短时异常段/持续异常段分类", text)
+
+    def test_coordinate_passage_text_excludes_discovery_from_replication_counts(self):
+        report = importlib.import_module("generate_环形道_formal_motion_report")
+        passages = pd.DataFrame(
+            [
+                {"对象": "主站", "圈次": 3, "样本性质/验证角色": "发现样本", "是否定位解中断": True, "是否异常段重叠": True, "是否完整通过坐标段": True},
+                {"对象": "从站1", "圈次": 1, "样本性质/验证角色": "重复验证样本", "是否定位解中断": True, "是否异常段重叠": False, "是否完整通过坐标段": True},
+                {"对象": "从站2", "圈次": 1, "样本性质/验证角色": "重复验证样本", "是否定位解中断": False, "是否异常段重叠": True, "是否完整通过坐标段": False},
+            ]
+        )
+
+        text = report.coordinate_passage_conclusion_text(passages)
+
+        self.assertIn("全部 3 次通过中 2 次定位解中断", text)
+        self.assertIn("独立重复验证 2 次", text)
+        self.assertIn("其中 1 次定位解中断、1 次与异常段重叠", text)
+        self.assertIn("1 次完整通过、1 次末端截断", text)
+        self.assertIn("发现样本不计入独立重复验证", text)
+
     def test_persistent_highlights_are_derived_from_supplied_intervals(self):
         report = importlib.import_module("generate_环形道_formal_motion_report")
         self.assertTrue(hasattr(report, "persistent_highlight_intervals"))

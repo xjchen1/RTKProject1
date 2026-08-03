@@ -5,7 +5,7 @@
 1. 固定轨道中心线：`build_main_loop()` 构造原始闭合主环线，作为正式地图匹配参考。
 2. 轨迹融合：主站 single LLH 轨迹 + moving base RTK ENU 基线 -> 两个从站 LLH 轨迹。
 3. 地图匹配：`match_trajectory_to_map()` 将三车轨迹投影到固定轨道中心线最近线段。
-4. 轨道连续性剔除：先剔除重点核查段，再剔除短时高偏离异常段，比较误差变化。
+4. 轨道连续性剔除：区分持续异常段和短时异常段，比较全部异常段剔除前后的误差变化。
 5. 沿线相对位置差：`project_to_loop()` + `unwrap_station_from_common_zero()` 在闭合主环线上展开连续里程后相减。
 6. 速度与速度档：相邻水平位移 / 历元时间差，并用三车投影后速度共同中值识别 30/50/80 km/h 速度档边界。
 """
@@ -226,7 +226,7 @@ def main() -> int:
     plot_anomaly_distance_series(matched_by_vehicle, exclusion_detail)
     plot_anomaly_spatial_distribution(fixed_centerline_pieces, matched_by_vehicle)
     plot_continuity_diagnosis(continuity_diagnosis)
-    build_coordinate_passage_outputs(
+    coordinate_passages = build_coordinate_passage_outputs(
         full_period_trajectories,
         main_loop,
         rinex_summaries,
@@ -270,6 +270,8 @@ def main() -> int:
         map_summary,
         focus_exclusion_summary,
         exclusion_detail,
+        continuity_diagnosis,
+        coordinate_passages,
         baseline_summary,
         baseline_filtered_summary,
         en_residual_summary,
@@ -680,25 +682,25 @@ def build_anomaly_outputs(matched_by_vehicle, reference_track_pieces):
             {
                 "对象": vehicle,
                 "全量历元数": int(full_summary["epochs"]),
-                "重点核查段剔除历元数": persistent_excluded_epochs,
+                "持续异常段剔除历元数": persistent_excluded_epochs,
                 "短时异常剔除历元数": short_excluded_epochs,
                 "剔除历元数": excluded_epochs,
                 "保留历元数": int(filtered_summary["epochs"]),
                 "保留比例_%": float(filtered_summary["epochs"] / full_summary["epochs"] * 100.0),
                 "全量Mean_m": full_summary["mean_m"],
-                "仅剔除重点段Mean_m": persistent_summary["mean_m"],
+                "仅剔除持续异常段Mean_m": persistent_summary["mean_m"],
                 "剔除后Mean_m": filtered_summary["mean_m"],
                 "Mean变化_m": filtered_summary["mean_m"] - full_summary["mean_m"],
                 "全量RMSE_m": full_summary["rmse_m"],
-                "仅剔除重点段RMSE_m": persistent_summary["rmse_m"],
+                "仅剔除持续异常段RMSE_m": persistent_summary["rmse_m"],
                 "剔除后RMSE_m": filtered_summary["rmse_m"],
                 "RMSE变化_m": filtered_summary["rmse_m"] - full_summary["rmse_m"],
                 "全量P95_m": full_summary["p95_m"],
-                "仅剔除重点段P95_m": persistent_summary["p95_m"],
+                "仅剔除持续异常段P95_m": persistent_summary["p95_m"],
                 "剔除后P95_m": filtered_summary["p95_m"],
                 "P95变化_m": filtered_summary["p95_m"] - full_summary["p95_m"],
                 "全量Max_m": full_summary["max_m"],
-                "仅剔除重点段Max_m": persistent_summary["max_m"],
+                "仅剔除持续异常段Max_m": persistent_summary["max_m"],
                 "剔除后Max_m": filtered_summary["max_m"],
                 "Max变化_m": filtered_summary["max_m"] - full_summary["max_m"],
                 "剔除时间段": persistent_interval_text(vehicle, intervals_by_vehicle),
@@ -1547,7 +1549,7 @@ def build_baseline_component_residual_summary(full_validations, filtered_validat
     rows = []
     for rover in ["从站1", "从站2"]:
         rows.append(component_residual_row(f"主站-{rover}", "全量正式运动段", full_validations[rover]))
-        rows.append(component_residual_row(f"主站-{rover}", "剔除重点及短时异常段后", filtered_validations[rover]))
+        rows.append(component_residual_row(f"主站-{rover}", "剔除全部异常段后", filtered_validations[rover]))
     summary = pd.DataFrame(rows)
     summary.to_csv(
         FORMAL_BASELINE_DIR / "环形道_正式运动段_EN_component_residual_summary.csv",
@@ -1879,6 +1881,91 @@ def table(headers, rows) -> str:
     return "\n".join(lines)
 
 
+def anomaly_summary_rows(anomaly_summary: pd.DataFrame) -> list[list[str]]:
+    """Format the per-vehicle anomaly totals computed for this report run."""
+    rows = []
+    for vehicle in ["主站", "从站1", "从站2"]:
+        row = anomaly_summary[anomaly_summary["对象"] == vehicle].iloc[0]
+        short_count = int(row["短时异常段数"])
+        persistent_count = int(row["持续异常段数"])
+        rows.append(
+            [
+                vehicle,
+                str(short_count),
+                str(persistent_count),
+                str(short_count + persistent_count),
+                str(int(row["异常区段历元数"])),
+                f3(row["最大垂直股道距离_m"]),
+            ]
+        )
+    return rows
+
+
+def _interruption_mask(frame: pd.DataFrame, prefix: str) -> pd.Series:
+    interruption_count = pd.to_numeric(
+        frame.get(f"{prefix}_中断次数", pd.Series(0, index=frame.index)), errors="coerce"
+    ).fillna(0)
+    missing_count = pd.to_numeric(
+        frame.get(f"{prefix}_缺失历元数", pd.Series(0, index=frame.index)), errors="coerce"
+    ).fillna(0)
+    actual_count = pd.to_numeric(
+        frame.get(f"{prefix}_实际历元数", pd.Series(1, index=frame.index)), errors="coerce"
+    ).fillna(0)
+    return (interruption_count > 0) | (missing_count > 0) | (actual_count <= 0)
+
+
+def continuity_conclusion_text(rinex_diagnosis: pd.DataFrame) -> str:
+    """Summarize continuity diagnostics without creating anomaly categories."""
+    total = int(len(rinex_diagnosis))
+    rinex_broken = int(_interruption_mask(rinex_diagnosis, "RINEX").sum()) if total else 0
+    solution_broken = int(_interruption_mask(rinex_diagnosis, "定位解").sum()) if total else 0
+    return (
+        f"共 {total} 个异常段，分别检查前后各 30 s 窗口，发现 "
+        f"RINEX 原始观测中断 {rinex_broken} 段、定位解中断 {solution_broken} 段。"
+        "RINEX 原始观测连续性、定位解连续性、卫星数量与解质量均为原因诊断项，"
+        "不改变短时异常段/持续异常段分类；RINEX 中断、定位解中断和地图匹配偏差也不能相互等同。"
+    )
+
+
+def coordinate_passage_conclusion_text(passages: pd.DataFrame) -> str:
+    """Report recurrence with the KML discovery sample kept out of validation."""
+    summary = coordinate_recurrence_summary(passages).set_index("统计口径")
+    all_rows = summary.loc["全部坐标段通过"]
+    independent = summary.loc["独立重复验证"]
+    discovery_count = int((passages["样本性质/验证角色"] == DISCOVERY_ROLE).sum())
+    return (
+        f"全部 {int(all_rows['样本数'])} 次通过中 {int(all_rows['定位解中断数'])} 次定位解中断；"
+        f"独立重复验证 {int(independent['样本数'])} 次，其中 "
+        f"{int(independent['定位解中断数'])} 次定位解中断、"
+        f"{int(independent['异常段重叠数'])} 次与异常段重叠，"
+        f"{int(independent['完整通过数'])} 次完整通过、"
+        f"{int(independent['末端截断数'])} 次末端截断。"
+        f"KML 坐标来自 {discovery_count} 个发现样本，发现样本不计入独立重复验证。"
+    )
+
+
+def coordinate_passage_rows(passages: pd.DataFrame) -> list[list[str]]:
+    """Format all vehicle/lap passages for a readable report table."""
+    rows = []
+    ordered = passages.sort_values(["对象", "圈次"])
+    for _, row in ordered.iterrows():
+        rows.append(
+            [
+                str(row["对象"]),
+                str(int(row["圈次"])),
+                pd.Timestamp(row["进入时间"]).strftime("%H:%M:%S"),
+                pd.Timestamp(row["离开时间"]).strftime("%H:%M:%S"),
+                "是" if bool(row["是否定位解中断"]) else "否",
+                f3(row["RINEX完整率_pct"]),
+                f3(row["最大d_perp_m"]),
+                "是" if bool(row["是否异常段重叠"]) else "否",
+                "完整" if bool(row["是否完整通过坐标段"]) else "末端截断",
+                str(row["样本性质/验证角色"]),
+            ]
+        )
+    return rows
+
+
 def row_by_label(df, label):
     return df[df["label"] == label].iloc[0]
 
@@ -1887,6 +1974,8 @@ def build_report(
     map_summary,
     focus_exclusion_summary,
     exclusion_detail,
+    rinex_diagnosis,
+    coordinate_passages,
     baseline_summary,
     baseline_filtered_summary,
     en_residual_summary,
@@ -1946,27 +2035,57 @@ def build_report(
             "",
             "正式分析时段由速度时间序列和静止准备段共同确定。准备段只用于说明运动起点的判定依据，不参与地图匹配误差和基线误差统计。这样可以避免车辆尚未进入正式运动时的静止历元影响运动段评价。",
             "",
-            "下图把准备段、正式分析时段和沿线相对位置零点放在同一张图中。上半部分分别展示主站、从站1和从站2的 GPS L1 Doppler 速度 5 历元滑动中值，用于说明各车从静止进入正式运动的时间边界，并用半透明色带标出重点核查段；下半部分在固定轨道中心线上标出共同零点位置。",
+            "下图把准备段、正式分析时段和沿线相对位置零点放在同一张图中。上半部分分别展示主站、从站1和从站2的 GPS L1 Doppler 速度 5 历元滑动中值，用于说明各车从静止进入正式运动的时间边界；下半部分在固定轨道中心线上标出共同零点位置。",
             "",
             "![实验时段划分与沿线相对位置零点](环形道_实验时段划分与沿线相对位置零点_三车Doppler速度.png)",
             "",
-            f"图表结论：三车在 {PREP_START} 至 {PREP_END} 处于共同静止准备段，{START} 后进入正式运动过程；正式统计从准备段结束后开始，能够避免静止历元影响运动段地图匹配和基线验证结果。图中的重点核查时间段集中出现在正式运动中后段，需要在后续地图匹配和基线验证图中同步标记。",
+            f"图表结论：三车在 {PREP_START} 至 {PREP_END} 处于共同静止准备段，{START} 后进入正式运动过程；正式统计从准备段结束后开始，能够避免静止历元影响运动段地图匹配和基线验证结果。该速度图只表达时段和速度，不叠加异常色带；持续异常段只在后续诊断图中标记。",
             "",
-            "数据质量核查在正式统计前完成。本文将轨迹点到固定股道中心线最近线段的水平垂直距离定义为垂直股道距离 d_perp。这里“垂直”指水平面内垂直于股道中心线方向，不表示高程方向。重点核查段按以下规则确定：d_perp > 5 m 的历元按相邻间隔不超过 3 s 合并，合并后持续时间超过 10 s 的区段列为重点核查段；剔除重点核查段后，剩余 d_perp > 5 m 且连续持续时间不超过 10 s 的区段列为短时异常段。两类剔除均用于敏感性分析，报告同时保留全量结果和剔除后结果。",
+            "数据质量核查在正式统计前完成。本文分别保留全量轨迹、RINEX 原始观测、未按 Q 状态过滤的定位解和 moving-base 基线，以便在统一正式时段内核对地图匹配结果和数据链路连续性。",
+            "",
+            "## 3. 异常数据分析",
+            f"异常扫描只覆盖正式运动阶段 {START} 至 {END}。本文将轨迹点到固定股道中心线最近线段的水平垂直距离定义为 d_perp；这里的“垂直”指水平面内垂直于中心线方向，不表示高程方向。d_perp > 5 m 的历元记为异常历元，相邻异常历元间隔不超过 3 s 时合并；合并后持续时间不超过 10 s 的区段为短时异常段，超过 10 s 的区段为持续异常段。三辆车均由同一程序和同一规则自动扫描。",
             "",
             table(
-                ["对象", "重点核查段数", "重点剔除历元", "重点段最大垂直股道距离(m)", "短时异常段数", "短时剔除历元", "短时最大垂直股道距离(m)", "合计剔除历元", "单车有效历元保留比例"],
-                exclusion_overview_rows(focus_exclusion_summary, exclusion_detail),
+                ["对象", "短时异常段数", "持续异常段数", "全部异常段数", "异常区段历元数", "最大d_perp(m)"],
+                anomaly_summary_rows(focus_exclusion_summary),
             ),
             "",
-            "下表列出全部重点核查段和每车最严重的短时异常段。完整异常明细见 `anomaly_analysis/环形道_正式运动段_全部异常段明细.csv`。",
+            f"本次运行共识别 {len(exclusion_detail)} 个异常段，其中短时异常段 {int((exclusion_detail['异常类型'] == '短时异常段').sum())} 个、持续异常段 {int((exclusion_detail['异常类型'] == '持续异常段').sum())} 个。下表列出全部持续异常段和每车 d_perp 最大的两个短时异常段；具体数量均由本次运行结果动态生成。全部异常段的逐段口径和数值见 `anomaly_analysis/环形道_正式运动段_全部异常段明细.csv`，汇总见 `anomaly_analysis/环形道_正式运动段_异常段汇总.csv`。",
             "",
             table(
                 ["对象", "类型", "开始时间", "结束时间", "历元数", "持续(s)", "垂直股道距离Mean(m)", "垂直股道距离Max(m)", "依据"],
                 key_exclusion_rows(exclusion_detail),
             ),
             "",
-            "## 3. 方法与数学模型",
+            "![异常距离时序与分类](anomaly_analysis/环形道_正式运动段_异常距离时序与分类.png)",
+            "",
+            "距离时序图按车辆展示 d_perp，并用颜色区分短时异常段和持续异常段；它回答异常发生在何时以及属于哪一种持续时间分类。",
+            "",
+            "![异常空间分布](anomaly_analysis/环形道_正式运动段_异常空间分布.png)",
+            "",
+            "空间分布图只绘制严格满足 d_perp > 5 m 的异常历元，用于判断异常是否集中在固定经纬度位置；合并区段内未超限的桥接历元不作为异常点绘制。",
+            "",
+            "### 3.1 RINEX原始观测与定位解连续性",
+            continuity_conclusion_text(rinex_diagnosis),
+            "",
+            "![RINEX与定位解连续性诊断](anomaly_analysis/环形道_正式运动段_RINEX与定位解连续性诊断.png)",
+            "",
+            "该图逐异常段比较 RINEX 和定位解窗口完整率及最大时间间隔。完整逐段诊断、卫星数量、Doppler 可解卫星数和定位解 Q 状态见 `anomaly_analysis/环形道_正式运动段_异常段_RINEX与定位解连续性.csv`。这些字段用于区分观测链路、解算链路与地图匹配偏差，不派生额外异常类型。",
+            "",
+            "### 3.2 固定经纬度遮挡候选段空间重复性",
+            "遮挡候选段由 `outputs/环形道/kml/diagnostics/截图坐标段_电子地图匹配.kml` 中的经纬度端点确定。共同累计里程零点是主站在正式起点的投影位置；同一时刻三辆车所在位置不同，因此该零点和同时刻累计里程只用于圈次展开，不能替代空间判断。本节对每辆车自己的经纬度轨迹和圈次独立寻找通过，不使用共同时间窗代替同一空间。",
+            "",
+            coordinate_passage_conclusion_text(coordinate_passages),
+            "",
+            table(
+                ["对象", "圈次", "进入", "离开", "定位解中断", "RINEX完整率(%)", "最大d_perp(m)", "异常重叠", "通过情况", "样本角色"],
+                coordinate_passage_rows(coordinate_passages),
+            ),
+            "",
+            f"完整的 {len(coordinate_passages)} 次通过及 RINEX、定位解、Doppler、地图匹配诊断见 `anomaly_analysis/环形道_遮挡候选坐标段_三车每圈通过诊断.csv`，独立重复验证统计见 `anomaly_analysis/环形道_遮挡候选坐标段_重复验证统计.csv`。卫星影像中邻近建筑物和树木只能作为环境证据；同一经纬度区段在多车、多圈中重复出现解算中断，使遮挡或多路径成为高可信原因，但不能将其写成唯一证明，也不能单独排除解算方法、坐标转换或地图中心线误差。",
+            "",
+            "## 4. 方法与数学模型",
             "本实验按固定轨道中心线口径重新统计。固定轨道中心线由电子地图中的 `1zT3合并总(无属性版)_pos_Pieces.txt` 和 `new_2Z-T1-合并终(无属性版)_pos2_Pieces.txt` 拼接成单一闭合主环线。地图匹配、基线参考构造和累计里程差计算均使用这条中心线。对不符合轨道车辆连续运动约束的历元，另给出剔除前后的地图匹配误差对比。",
             "",
             "轨迹点和固定轨道中心线点先转换到局部东-北坐标系。局部原点取轨迹点和中心线点经纬度均值，记为 lon0、lat0。在 WGS84 椭球上，原点纬度处的子午圈曲率半径 M 和卯酉圈曲率半径 N 分别为：",
@@ -2015,7 +2134,7 @@ def build_report(
             "",
             "本报告的 Doppler 速度采用 GPS L1 D1C 观测，卫星位置、速度和卫星钟漂由 GPS 广播星历计算；参与解算的卫星需满足高度角不低于 15 deg、S1C 不低于 30 dB-Hz，且单历元至少 5 颗可用卫星。",
             "",
-            "## 4. 轨迹地图匹配结果",
+            "## 5. 轨迹地图匹配结果",
             table(
                 ["对象", "历元数", "Mean(m)", "Median(m)", "RMSE(m)", "P95(m)", "P99(m)", "Max(m)", "状态"],
                 [
@@ -2027,7 +2146,7 @@ def build_report(
             "",
             "表中 Mean、Median、RMSE、P95、P99、Max 均为垂直股道距离统计，即轨迹点到固定股道中心线最近线段的水平垂直距离。该结果评价的是轨迹与固定中心线水平参考的一致性，不是独立三维绝对精度。",
             "",
-            "三张地图匹配图的上半部分横轴为 Longitude，经度，单位 deg；纵轴为 Latitude，纬度，单位 deg；灰色线为固定轨道中心线，彩色点为解算轨迹点，颜色表示垂直股道距离，单位 m。左下图横轴为 Time(GPST)，纵轴为 Distance，单位 m，表示每个历元的垂直股道距离；半透明色带表示对应车辆的重点核查段。右下图横轴为 Distance，单位 m，纵轴为 Epochs，表示不同距离区间内的历元数。",
+            "三张地图匹配图的上半部分横轴为 Longitude，经度，单位 deg；纵轴为 Latitude，纬度，单位 deg；灰色线为固定轨道中心线，彩色点为解算轨迹点，颜色表示垂直股道距离，单位 m。左下图横轴为 Time(GPST)，纵轴为 Distance，单位 m，表示每个历元的垂直股道距离；半透明色带表示对应车辆的持续异常段。右下图横轴为 Distance，单位 m，纵轴为 Epochs，表示不同距离区间内的历元数。",
             "",
             "![主站正式运动段地图匹配](../figures/formal_motion_map_validation/主站_正式运动段_map_validation.png)",
             "",
@@ -2039,16 +2158,16 @@ def build_report(
             "",
             "![从站2正式运动段地图匹配](../figures/formal_motion_map_validation/从站2_正式运动段_map_validation.png)",
             "",
-            f"图表结论：从站2全量正式运动段地图匹配 Mean 为 {f3(rover2['mean_m'])} m、RMSE 为 {f3(rover2['rmse_m'])} m、P95 为 {f3(rover2['p95_m'])} m，Max 达 {f3(rover2['max_m'])} m；图中重点核查段和少量短时尖峰说明从站2存在更明显的局部偏离，需要结合 RTK 状态和地图投影结果回查。",
+            f"图表结论：从站2全量正式运动段地图匹配 Mean 为 {f3(rover2['mean_m'])} m、RMSE 为 {f3(rover2['rmse_m'])} m、P95 为 {f3(rover2['p95_m'])} m，Max 达 {f3(rover2['max_m'])} m；图中持续异常段和少量短时尖峰说明从站2存在更明显的局部偏离，需要结合 RTK 状态和地图投影结果回查。",
             "",
-            f"按轨道车辆运动连续性约束，本报告采用两层剔除规则。第一层剔除 d_perp > 5 m、按相邻间隔不超过 3 s 合并后持续时间超过 10 s 的重点核查段：{persistent_descriptions}。第二层剔除同一次检测中持续时间不超过 10 s 的短时异常段。",
+            f"按轨道车辆运动连续性约束，本报告采用两类异常段。持续异常段为 d_perp > 5 m、按相邻间隔不超过 3 s 合并后持续时间超过 10 s 的区段：{persistent_descriptions}；短时异常段为同一次检测中持续时间不超过 10 s 的区段。敏感性分析剔除全部异常段。",
             "",
             table(
-                ["对象", "全量历元", "重点剔除", "短时剔除", "单车有效历元保留比例", "全量Mean(m)", "剔除后Mean(m)", "全量RMSE(m)", "剔除后RMSE(m)", "全量P95(m)", "剔除后P95(m)", "剔除后Max(m)"],
+                ["对象", "全量历元", "持续异常剔除", "短时异常剔除", "单车有效历元保留比例", "全量Mean(m)", "剔除后Mean(m)", "全量RMSE(m)", "剔除后RMSE(m)", "全量P95(m)", "剔除后P95(m)", "剔除后Max(m)"],
                 focus_exclusion_rows(focus_exclusion_summary),
             ),
             "",
-            "该表用于回答“仍按原固定中心线匹配，但去掉重点核查段和短时异常段后误差如何变化”。为更直观看出改善幅度，下面给出 Mean、RMSE、P95 和 Max 的下降量及下降比例。",
+            "该表用于回答“仍按原固定中心线匹配，但去掉全部异常段后误差如何变化”。为更直观看出改善幅度，下面给出 Mean、RMSE、P95 和 Max 的下降量及下降比例。",
             "",
             table(
                 ["对象", "Mean下降(m)", "Mean下降比例", "RMSE下降(m)", "RMSE下降比例", "P95下降(m)", "P95下降比例", "Max下降(m)", "Max下降比例"],
@@ -2057,9 +2176,9 @@ def build_report(
             "",
             "![剔除前后地图匹配误差改善](../figures/formal_motion_map_validation/环形道_正式运动段_剔除前后地图匹配误差改善.png)",
             "",
-            f"图表结论：剔除重点及短时异常段后，三车地图匹配 RMSE 均下降，主站由 {f3(main['rmse_m'])} m 降至 {f3(f_main['剔除后RMSE_m'])} m，从站1由 {f3(rover1['rmse_m'])} m 降至 {f3(f_rover1['剔除后RMSE_m'])} m，从站2由 {f3(rover2['rmse_m'])} m 降至 {f3(f_rover2['剔除后RMSE_m'])} m。该图说明异常段对统计量影响明显，但剔除依据来自垂直股道距离，因此它是敏感性分析，不是独立算法改善证明。",
+            f"图表结论：剔除全部异常段后，三车地图匹配 RMSE 均下降，主站由 {f3(main['rmse_m'])} m 降至 {f3(f_main['剔除后RMSE_m'])} m，从站1由 {f3(rover1['rmse_m'])} m 降至 {f3(f_rover1['剔除后RMSE_m'])} m，从站2由 {f3(rover2['rmse_m'])} m 降至 {f3(f_rover2['剔除后RMSE_m'])} m。该图说明异常段对统计量影响明显，但剔除依据来自垂直股道距离，因此它是敏感性分析，不是独立算法改善证明。",
             "",
-            "剔除后的地图匹配图仍采用与全量图相同的三联图格式：上图为空间轨迹与固定中心线，下左为距离残差时序，下右为距离残差分布。这样可以直接观察重点核查段和短时尖峰去除后，残差时序和分布尾部是否收敛。",
+            "剔除后的地图匹配图仍采用与全量图相同的三联图格式：上图为空间轨迹与固定中心线，下左为距离残差时序，下右为距离残差分布。这样可以直接观察全部异常段去除后，残差时序和分布尾部是否收敛。",
             "",
             "![主站剔除后地图匹配](../figures/formal_motion_map_validation/主站_正式运动段_剔除后_map_validation.png)",
             "",
@@ -2067,18 +2186,18 @@ def build_report(
             "",
             "![从站1剔除后地图匹配](../figures/formal_motion_map_validation/从站1_正式运动段_剔除后_map_validation.png)",
             "",
-            f"图表结论：从站1剔除后 RMSE 为 {f3(f_rover1['剔除后RMSE_m'])} m、P95 为 {f3(f_rover1['剔除后P95_m'])} m，较全量改善幅度相对较小，符合其无重点核查段、主要受短时异常影响的特征。",
+            f"图表结论：从站1剔除后 RMSE 为 {f3(f_rover1['剔除后RMSE_m'])} m、P95 为 {f3(f_rover1['剔除后P95_m'])} m，较全量改善幅度相对较小，符合其无持续异常段、主要受短时异常影响的特征。",
             "",
             "![从站2剔除后地图匹配](../figures/formal_motion_map_validation/从站2_正式运动段_剔除后_map_validation.png)",
             "",
             f"图表结论：从站2剔除后 Max 降至 {f3(f_rover2['剔除后Max_m'])} m，P95 降至 {f3(f_rover2['剔除后P95_m'])} m，说明剔除规则有效压低尾部异常；但正式判断仍需同时保留全量结果和剔除后敏感性结果。",
             "",
-            "## 5. 速度特征与速度档划分",
+            "## 6. 速度特征与速度档划分",
             "速度分析用于确定车辆由共同静止准备段进入正式运动过程的时刻，并核对实验设计中的 30 km/h、50 km/h 和 80 km/h 三个速度阶段。本文同时给出 GNSS Doppler 速度和位置差分速度：Doppler 速度由 RINEX 中 GPS L1 载波多普勒观测解算，主要用于判断车辆速度平台；位置差分速度由相邻轨迹点水平位移除以时间间隔得到，容易放大 1 Hz 位置噪声，主要作为异常核查线索。固定中心线投影后速度由展开后的沿线里程差除以时间间隔得到，用于判断车辆沿股道方向的速度变化。",
             "",
-            "Doppler 速度对比图使用 `主站_GNSS_Doppler速度与位置差分速度对比.csv`、`从站1_GNSS_Doppler速度与位置差分速度对比.csv`、`从站2_GNSS_Doppler速度与位置差分速度对比.csv` 绘制。图中浅蓝线为逐历元位置差分速度，深蓝线为位置差分速度 5 点滑动中值；浅橙线为 GPS L1 Doppler 速度，深橙线为 Doppler 速度 5 点滑动中值。横轴为 Time(GPST)，纵轴为 Speed，单位 km/h；虚线标出 50 km/h 和 80 km/h 阶段开始时刻，半透明色带为重点核查段。",
+            "Doppler 速度对比图使用 `主站_GNSS_Doppler速度与位置差分速度对比.csv`、`从站1_GNSS_Doppler速度与位置差分速度对比.csv`、`从站2_GNSS_Doppler速度与位置差分速度对比.csv` 绘制。图中浅蓝线为逐历元位置差分速度，深蓝线为位置差分速度 5 点滑动中值；浅橙线为 GPS L1 Doppler 速度，深橙线为 Doppler 速度 5 点滑动中值。横轴为 Time(GPST)，纵轴为 Speed，单位 km/h；虚线标出 50 km/h 和 80 km/h 阶段开始时刻。该纯速度图不叠加异常色带。",
             "",
-            "电子地图投影后速度图使用 `主站_电子地图投影后速度时间序列.csv`、`从站1_电子地图投影后速度时间序列.csv`、`从站2_电子地图投影后速度时间序列.csv` 绘制。计算公式为 v_proj = |s'_i - s'_{i-1}| / dt，v_proj_kmh = v_proj_mps × 3.6，其中 s'_i 为第 i 个轨迹点投影到固定轨道中心线并完成闭合里程展开后的沿线里程坐标。浅色线为逐历元投影后沿线速度估计，深色线为 5 历元滑动中值。横轴为 Time(GPST)，纵轴为 Speed，单位 km/h。图中的半透明色带为重点核查段。",
+            "电子地图投影后速度图使用 `主站_电子地图投影后速度时间序列.csv`、`从站1_电子地图投影后速度时间序列.csv`、`从站2_电子地图投影后速度时间序列.csv` 绘制。计算公式为 v_proj = |s'_i - s'_{i-1}| / dt，v_proj_kmh = v_proj_mps × 3.6，其中 s'_i 为第 i 个轨迹点投影到固定轨道中心线并完成闭合里程展开后的沿线里程坐标。浅色线为逐历元投影后沿线速度估计，深色线为 5 历元滑动中值。横轴为 Time(GPST)，纵轴为 Speed，单位 km/h。该纯速度图不叠加异常色带。",
             "",
             "两张速度图保留 07:00:00 之后的准备阶段，目的是说明共同静止准备段和正式起跑时刻的判定依据；正式地图匹配和基线误差统计仍只使用 07:11:31 至 07:45:00 的正式运动段。速度阶段边界按三车投影后速度共同中值首次跨越相邻速度档中间阈值并通过短窗口确认来识别，而不是按某一辆车的投影累计里程穿越整圈长度识别；后者描述的是几何完整圈次，容易受局部地图投影异常影响，不能代表速度阶段开始。",
             "",
@@ -2095,44 +2214,44 @@ def build_report(
             "",
             "![电子地图投影后速度图](../figures/map_validation/环形道_三车电子地图投影后速度随时间变化_准备段结束起算.png)",
             "",
-            "图表结论：投影后沿线速度在 07:26:17 附近进入 50 km/h 阶段，在 07:37:51 附近进入 80 km/h 阶段，和速度平台变化基本一致；80 km/h 阶段内仍存在掉速和尖峰，说明该时段同时需要结合重点核查段和基线残差图判断数据可靠性。",
+            "图表结论：投影后沿线速度在 07:26:17 附近进入 50 km/h 阶段，在 07:37:51 附近进入 80 km/h 阶段，和速度平台变化基本一致；80 km/h 阶段内仍存在掉速和尖峰，说明该时段需要结合持续异常段诊断图和基线残差图判断数据可靠性。",
             "",
-            "## 6. moving base RTK 基线验证结果",
+            "## 7. moving base RTK 基线验证结果",
             table(
                 ["对象", "统计口径", "历元数", "二维残差Mean(m)", "二维残差RMSE(m)", "二维残差P95(m)", "E均值(m)", "N均值(m)", "E-RMSE(m)", "N-RMSE(m)", "长度偏差Mean(m)", "Fix率", "Float率"],
                 baseline_integrated_rows(b1, bf1, b2, bf2, en_residual_summary),
             ),
             "",
-            "表中把 moving-base 基线残差的整体大小和方向分量放在同一行中比较。二维残差为 sqrt((E_rtk - E_map)^2 + (N_rtk - N_map)^2)，用于评价 RTK 基线向量与地图参考基线的整体一致性；E/N 均值和 E/N RMSE 用于判断残差是否存在方向性偏差；长度偏差为 L_rtk - L_map，用于判断 RTK 水平基线长度相对地图参考长度是否系统性偏长或偏短。剔除后口径仅保留主站和对应从站同时满足第 2 节数据质量规则的共同历元。",
+            "表中把 moving-base 基线残差的整体大小和方向分量放在同一行中比较。二维残差为 sqrt((E_rtk - E_map)^2 + (N_rtk - N_map)^2)，用于评价 RTK 基线向量与地图参考基线的整体一致性；E/N 均值和 E/N RMSE 用于判断残差是否存在方向性偏差；长度偏差为 L_rtk - L_map，用于判断 RTK 水平基线长度相对地图参考长度是否系统性偏长或偏短。剔除后口径仅保留主站和对应从站同时满足第 3 节全部异常段剔除规则的共同历元。",
             "",
-            "下图比较基线验证指标在全量正式运动段和剔除重点及短时异常段后的变化。该图与上表采用同一全量/剔除统计口径，用于直观看出剔除后二维残差和长度偏差相关指标的下降幅度。",
+            "下图比较基线验证指标在全量正式运动段和剔除全部异常段后的变化。该图与上表采用同一全量/剔除统计口径，用于直观看出剔除后二维残差和长度偏差相关指标的下降幅度。",
             "",
             "![基线剔除前后误差改善](../figures/formal_motion_baseline_validation/环形道_正式运动段_基线剔除前后误差改善.png)",
             "",
-            f"图表结论：剔除重点及短时异常段后，主站-从站1的二维向量残差模长 Mean 由 {f3(b1['horizontal_vector_error_mean_m'])} m 降至 {f3(bf1['horizontal_vector_error_mean_m'])} m，P95 由 {f3(b1['horizontal_vector_error_p95_m'])} m 降至 {f3(bf1['horizontal_vector_error_p95_m'])} m；主站-从站2的 Mean 由 {f3(b2['horizontal_vector_error_mean_m'])} m 降至 {f3(bf2['horizontal_vector_error_mean_m'])} m，P95 由 {f3(b2['horizontal_vector_error_p95_m'])} m 降至 {f3(bf2['horizontal_vector_error_p95_m'])} m。该图说明异常段对基线统计量影响明显，但由于剔除依据与地图匹配距离相关，该改善应解释为异常敏感性结果，不应单独解释为算法性能提升。",
+            f"图表结论：剔除全部异常段后，主站-从站1的二维向量残差模长 Mean 由 {f3(b1['horizontal_vector_error_mean_m'])} m 降至 {f3(bf1['horizontal_vector_error_mean_m'])} m，P95 由 {f3(b1['horizontal_vector_error_p95_m'])} m 降至 {f3(bf1['horizontal_vector_error_p95_m'])} m；主站-从站2的 Mean 由 {f3(b2['horizontal_vector_error_mean_m'])} m 降至 {f3(bf2['horizontal_vector_error_mean_m'])} m，P95 由 {f3(b2['horizontal_vector_error_p95_m'])} m 降至 {f3(bf2['horizontal_vector_error_p95_m'])} m。该图说明异常段对基线统计量影响明显，但由于剔除依据与地图匹配距离相关，该改善应解释为异常敏感性结果，不应单独解释为算法性能提升。",
             "",
-            "以下三张基线诊断图均使用全量正式运动段，不套用第 2 节剔除口径，目的是保留异常时段在时间轴上的位置，便于回查误差来源。图中的半透明色带为对应主从基线涉及车辆的重点核查段。第一张图共四行。第1行为主站-从站1基线长度，横轴为 Time(GPST)，纵轴为 Length，单位 m；第2行为主站-从站1长度差，横轴为 Time(GPST)，纵轴为 Diff，单位 m。第3、4行分别为主站-从站2的基线长度和长度差。蓝线表示 RTK 解算水平基线长度，橙色虚线表示地图参考水平长度，绿色线表示长度差，红色虚线表示长度差均值。",
+            "以下三张基线诊断图均使用全量正式运动段，不套用第 3 节剔除口径，目的是保留异常时段在时间轴上的位置，便于回查误差来源。图中的半透明色带为对应主从基线涉及车辆的持续异常段。第一张图共四行。第1行为主站-从站1基线长度，横轴为 Time(GPST)，纵轴为 Length，单位 m；第2行为主站-从站1长度差，横轴为 Time(GPST)，纵轴为 Diff，单位 m。第3、4行分别为主站-从站2的基线长度和长度差。蓝线表示 RTK 解算水平基线长度，橙色虚线表示地图参考水平长度，绿色线表示长度差，红色虚线表示长度差均值。",
             "",
             "![正式运动段基线长度随时间变化](../figures/formal_motion_baseline_validation/环形道_正式运动段基线长度随时间变化_增强显示.png)",
             "",
-            f"图表结论：两条基线的 RTK 水平长度整体跟随地图参考长度变化，长度有符号偏差均值均为正，分别为主站-从站1 {f3(b1['signed_length_error_mean_m'])} m、主站-从站2 {f3(b2['signed_length_error_mean_m'])} m，说明 RTK 解算长度整体略大于地图参考长度。局部时段的长度差尖峰与重点核查段在时间上有重合，需要结合轨迹投影、RTK状态和地图局部几何继续核查。",
+            f"图表结论：两条基线的 RTK 水平长度整体跟随地图参考长度变化，长度有符号偏差均值均为正，分别为主站-从站1 {f3(b1['signed_length_error_mean_m'])} m、主站-从站2 {f3(b2['signed_length_error_mean_m'])} m，说明 RTK 解算长度整体略大于地图参考长度。局部时段的长度差尖峰与持续异常段在时间上有重合，需要结合轨迹投影、RTK状态和地图局部几何继续核查。",
             "",
             "为判断基线长度变化是否与车辆运动状态有关，进一步绘制基线长度与 Doppler 速度随时间变化图。该图每一行对应一条主从基线，左轴为 RTK 解算水平基线长度和地图参考水平长度，右轴为主站及对应从站的 Doppler 速度 5 历元滑动中值。若长度差或长度波动集中出现在加减速、停车或速度突变附近，说明基线一致性可能受到运动状态、轨迹投影或局部地图几何的共同影响；若速度变化明显但长度差保持平稳，则说明长度一致性对速度变化不敏感。",
             "",
             "![正式运动段基线长度与Doppler速度随时间变化](环形道_正式运动段基线长度与Doppler速度随时间变化.png)",
             "",
-            "图表结论：基线长度误差并不是只在速度阶段切换时出现，部分偏差与重点核查时间段更一致。因此，速度变化可以作为辅助解释变量，但不能单独解释全部基线误差；更可能是运动状态、地图投影可靠性和 Float 解质量共同作用。",
+            "图表结论：基线长度误差并不是只在速度阶段切换时出现，部分偏差与持续异常段在时间上更一致。因此，速度变化可以作为辅助解释变量，但不能单独解释全部基线误差；更可能是运动状态、地图投影可靠性和 Float 解质量共同作用。",
             "",
             "上表已经给出 E/N 分量统计。为了进一步观察方向性误差在时间上的变化，下面给出 E/N 残差时序图，其中 E残差 = E_rtk - E_map，N残差 = N_rtk - N_map。该图用于判断误差是否表现为固定方向偏置、缓慢漂移，或某一时段的方向分量突变；这类现象通常比单一长度曲线更适合定位基线方向误差、地图参考方向误差或坐标转换问题。",
             "",
             "![正式运动段E/N残差随时间变化](../figures/formal_motion_baseline_validation/环形道_正式运动段_EN残差随时间变化.png)",
             "",
-            "图表结论：E/N 残差存在分段偏置、符号切换和局部尖峰，不是单纯围绕 0 随机波动。剔除重点及短时异常段后，E/N 分量 RMSE 均下降，但仍保留方向性结构，说明后续应优先核查地图中心线局部方向、相邻线段投影、坐标转换和 moving-base Float 解分量漂移。",
+            "图表结论：E/N 残差存在分段偏置、符号切换和局部尖峰，不是单纯围绕 0 随机波动。剔除全部异常段后，E/N 分量 RMSE 均下降，但仍保留方向性结构，说明后续应优先核查地图中心线局部方向、相邻线段投影、坐标转换和 moving-base Float 解分量漂移。",
             "",
-            "## 7. 累计里程差与沿线相对位置",
+            "## 8. 累计里程差与沿线相对位置",
             "累计里程差由主站和从站在同一闭合主环线上的展开里程坐标相减得到，用于判断车辆之间的沿线相对位置关系。该指标不是地图匹配误差，也不是 moving-base 直线基线误差；正值表示从站沿定义的闭合主环线方向位于主站前方，负值表示从站位于主站后方。",
             "",
-            "下图给出主站-从站1和主站-从站2的有符号累计里程差随时间变化。横轴为 Time(GPST)，纵轴为有符号累计里程差，单位 m；虚线为速度阶段边界，半透明色带为对应车辆的重点核查段。",
+            "下图给出主站-从站1和主站-从站2的有符号累计里程差随时间变化。横轴为 Time(GPST)，纵轴为有符号累计里程差，单位 m；虚线为速度阶段边界，半透明色带为对应车辆的持续异常段。",
             "",
             "![累计里程差随时间变化](../figures/formal_motion_baseline_validation/环形道_正式运动段_累计里程差随时间变化.png)",
             "",
@@ -2147,10 +2266,10 @@ def build_report(
             "",
             "表中“变化量”为该速度阶段终点差减去起点差。若变化量为正，表示从站相对主站沿线位置向前变化；若变化量为负，表示从站相对主站沿线位置向后变化。完整逐历元结果见 `从站1_正式运动段_cumulative_mileage_diff.csv` 和 `从站2_正式运动段_cumulative_mileage_diff.csv`。",
             "",
-            "## 8. 讨论与注意事项",
+            "## 9. 讨论与注意事项",
             "电子地图只提供水平中心线参考，不提供有效高程，因此本文结果只能解释为轨迹相对固定中心线的水平一致性，不能直接外推为三维绝对定位精度。",
             "",
-            "剔除重点核查段和短时异常段后的结果用于观察异常点对统计量的影响。由于剔除规则本身使用垂直股道距离，剔除后统计属于敏感性分析，不能单独作为算法性能提升证明。",
+            "剔除全部异常段后的结果用于观察异常点对统计量的影响。由于剔除规则本身使用垂直股道距离，剔除后统计属于敏感性分析，不能单独作为算法性能提升证明。",
             "",
             "两条 moving-base 基线的 Fix 率均低于 25%，全时段结果主要由 Float 解构成。因此，本实验可支持米级地图一致性分析，不能证明持续厘米级 moving-base 相对定位能力。",
             "",
@@ -2189,9 +2308,9 @@ def speed_stage_rows(speed_stage_summary):
 def baseline_integrated_rows(b1, bf1, b2, bf2, en_residual_summary):
     baseline_rows = [
         ("主站-从站1", "全量正式运动段", b1),
-        ("主站-从站1", "剔除重点及短时异常段后", bf1),
+        ("主站-从站1", "剔除全部异常段后", bf1),
         ("主站-从站2", "全量正式运动段", b2),
-        ("主站-从站2", "剔除重点及短时异常段后", bf2),
+        ("主站-从站2", "剔除全部异常段后", bf2),
     ]
     rows = []
     for object_name, scope, baseline_row in baseline_rows:
@@ -2314,7 +2433,7 @@ def focus_exclusion_rows(focus_exclusion_summary):
             [
                 vehicle,
                 str(int(row["全量历元数"])),
-                str(int(row["重点核查段剔除历元数"])),
+                str(int(row["持续异常段剔除历元数"])),
                 str(int(row["短时异常剔除历元数"])),
                 f2(row["保留比例_%"]),
                 f3(row["全量Mean_m"]),

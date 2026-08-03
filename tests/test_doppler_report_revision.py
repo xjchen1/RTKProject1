@@ -33,9 +33,9 @@ class DopplerReportRevisionTests(unittest.TestCase):
 
     def test_doppler_model_formulas_are_in_algorithm_section(self):
         source = Path(formal_report.__file__).read_text(encoding="utf-8")
-        algorithm_start = source.index('"## 3. 方法与数学模型"')
+        algorithm_start = source.index('"## 4. 方法与数学模型"')
         doppler_formula = source.index('"Doppler 速度的基本观测方程')
-        next_section = source.index('"## 4. 轨迹地图匹配结果"')
+        next_section = source.index('"## 5. 轨迹地图匹配结果"')
 
         self.assertLess(algorithm_start, doppler_formula)
         self.assertLess(doppler_formula, next_section)
