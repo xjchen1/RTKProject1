@@ -716,11 +716,27 @@ def _rmse(values: pd.Series) -> float:
     return float(math.sqrt(float(np.mean(numeric.to_numpy() ** 2))))
 
 
+def _dedupe_axis_legend(ax, loc: str = "upper right", **kwargs) -> None:
+    handles, labels = ax.get_legend_handles_labels()
+    unique_handles = []
+    unique_labels = []
+    seen = set()
+    for handle, label in zip(handles, labels):
+        if not label or label in seen:
+            continue
+        unique_handles.append(handle)
+        unique_labels.append(label)
+        seen.add(label)
+    if unique_handles:
+        ax.legend(unique_handles, unique_labels, loc=loc, **kwargs)
+
+
 def plot_map_validation(
     label: str,
     matched: pd.DataFrame,
     pieces: Sequence[MapPiece],
     figure_path: Union[str, Path],
+    highlight_intervals: Optional[Sequence[tuple]] = None,
 ) -> Path:
     figure_path = Path(figure_path)
     figure_path.parent.mkdir(parents=True, exist_ok=True)
@@ -749,12 +765,15 @@ def plot_map_validation(
 
     ax_time = fig.add_subplot(grid[1, 0])
     ax_time.plot(matched.index, matched["distance_m"], color="#1f77b4", lw=0.8)
+    if highlight_intervals:
+        for start, end, color, interval_label in highlight_intervals:
+            ax_time.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.12, label=interval_label)
     ax_time.axhline(matched["distance_m"].mean(), color="#d62728", ls="--", lw=1.0, label="Mean")
     ax_time.set_title("距离随时间变化")
     ax_time.set_xlabel("Time (GPST)")
     ax_time.set_ylabel("Distance (m)")
     ax_time.grid(True, alpha=0.25)
-    ax_time.legend(loc="upper right")
+    _dedupe_axis_legend(ax_time, loc="upper right")
 
     ax_hist = fig.add_subplot(grid[1, 1])
     ax_hist.hist(matched["distance_m"], bins=50, color="#2ca02c", alpha=0.75, edgecolor="white")
@@ -775,6 +794,7 @@ def plot_horizontal_baseline_validation(
     label: str,
     validation: pd.DataFrame,
     figure_path: Union[str, Path],
+    highlight_intervals: Optional[Sequence[tuple]] = None,
 ) -> Path:
     figure_path = Path(figure_path)
     figure_path.parent.mkdir(parents=True, exist_ok=True)
@@ -785,13 +805,19 @@ def plot_horizontal_baseline_validation(
     ax_len = fig.add_subplot(grid[0, 0])
     ax_len.plot(validation.index, validation["solved_horizontal_length_m"], lw=0.8, label="Solved")
     ax_len.plot(validation.index, validation["ref_horizontal_length_m"], lw=0.8, label="Map reference")
+    if highlight_intervals:
+        for start, end, color, interval_label in highlight_intervals:
+            ax_len.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.12, label=interval_label)
     ax_len.set_title(f"{label} 水平基线长度")
     ax_len.set_ylabel("Length (m)")
     ax_len.grid(True, alpha=0.25)
-    ax_len.legend(loc="upper right")
+    _dedupe_axis_legend(ax_len, loc="upper right")
 
     ax_length_error = fig.add_subplot(grid[0, 1])
     ax_length_error.plot(validation.index, validation["signed_length_error_m"], color="#1f77b4", lw=0.8)
+    if highlight_intervals:
+        for start, end, color, interval_label in highlight_intervals:
+            ax_length_error.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.12, label=interval_label)
     ax_length_error.axhline(0.0, color="black", lw=0.8)
     ax_length_error.axhline(
         validation["signed_length_error_m"].mean(),
@@ -803,10 +829,13 @@ def plot_horizontal_baseline_validation(
     ax_length_error.set_title("基线长度误差")
     ax_length_error.set_ylabel("Solved - Map ref (m)")
     ax_length_error.grid(True, alpha=0.25)
-    ax_length_error.legend(loc="upper right")
+    _dedupe_axis_legend(ax_length_error, loc="upper right")
 
     ax_vec = fig.add_subplot(grid[1, 0])
     ax_vec.plot(validation.index, validation["horizontal_vector_error_m"], color="#9467bd", lw=0.8)
+    if highlight_intervals:
+        for start, end, color, interval_label in highlight_intervals:
+            ax_vec.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.12, label=interval_label)
     ax_vec.axhline(
         np.percentile(validation["horizontal_vector_error_m"], 95),
         color="#d62728",
@@ -814,11 +843,11 @@ def plot_horizontal_baseline_validation(
         lw=1.0,
         label="P95",
     )
-    ax_vec.set_title("水平向量误差")
+    ax_vec.set_title("二维向量残差模长")
     ax_vec.set_xlabel("Time (GPST)")
     ax_vec.set_ylabel("Vector error (m)")
     ax_vec.grid(True, alpha=0.25)
-    ax_vec.legend(loc="upper right")
+    _dedupe_axis_legend(ax_vec, loc="upper right")
 
     ax_scatter = fig.add_subplot(grid[1, 1])
     ax_scatter.scatter(validation["delta_e_m"], validation["delta_n_m"], s=8, alpha=0.45, linewidths=0)

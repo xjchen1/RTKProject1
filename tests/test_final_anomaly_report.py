@@ -1,0 +1,137 @@
+import importlib
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+
+EXPECTED_MD_NAME = "环形道正式运动段电子地图匹配实验报告_异常数据分析修订版.md"
+EXPECTED_DOCX_NAME = "环形道正式运动段电子地图匹配实验报告_异常数据分析修订版.docx"
+LEGACY_FINALIZE_NAME = "环形道正式运动段电子地图匹配实验报告_Doppler速度修订_legacy_finalize.docx"
+
+
+class FinalReportOutputContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.report = importlib.import_module("generate_环形道_formal_motion_report")
+        cls.legacy = importlib.import_module("finalize_环形道_doppler_report")
+
+    def test_final_report_uses_distinct_revision_filenames_under_report_root(self):
+        self.assertEqual(self.report.REPORT_MD.parent, self.report.REPORT_ROOT)
+        self.assertEqual(self.report.REPORT_DOCX.parent, self.report.REPORT_ROOT)
+        self.assertEqual(self.report.REPORT_MD.name, EXPECTED_MD_NAME)
+        self.assertEqual(self.report.REPORT_DOCX.name, EXPECTED_DOCX_NAME)
+        self.assertNotEqual(
+            self.report.REPORT_DOCX.name,
+            "环形道正式运动段电子地图匹配实验报告.docx",
+        )
+        self.assertNotEqual(
+            self.report.REPORT_DOCX.name,
+            "环形道正式运动段电子地图匹配实验报告_Doppler速度修订_最终版.docx",
+        )
+
+    def test_legacy_finalize_helper_cannot_overwrite_any_report_delivery(self):
+        self.assertEqual(self.legacy.OUTPUT_DOCX.parent, self.legacy.REPORT_DIR)
+        self.assertEqual(self.legacy.OUTPUT_DOCX.name, LEGACY_FINALIZE_NAME)
+        self.assertNotEqual(self.legacy.OUTPUT_DOCX, self.report.REPORT_DOCX)
+
+
+class FinalReportArtifactValidationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.report = importlib.import_module("generate_环形道_formal_motion_report")
+
+    @staticmethod
+    def _write_figure(path: Path, index: int, size=(640, 360)) -> None:
+        image = Image.new("RGB", size, "white")
+        if size[0] > 1 and size[1] > 1:
+            draw = ImageDraw.Draw(image)
+            accent = (
+                (index * 37) % 220 + 20,
+                (index * 71) % 220 + 20,
+                (index * 103) % 220 + 20,
+            )
+            draw.rectangle((12, 12, size[0] - 13, size[1] - 13), outline=accent, width=8)
+            for offset in range(0, size[0], 40):
+                endpoint = min(size[0] - 1, offset + 100)
+                draw.line(
+                    (offset, size[1] - 30, endpoint, 30),
+                    fill=accent,
+                    width=3,
+                )
+            draw.text((24, 24), f"figure-{index}", fill="black")
+        image.save(path)
+
+    def _build_fixture(self, root: Path, *, references=None, small_index=None):
+        image_paths = []
+        for index in range(18):
+            image_path = root / f"figure-{index}.png"
+            size = (1, 1) if index == small_index else (640, 360)
+            self._write_figure(image_path, index, size=size)
+            image_paths.append(image_path)
+        if references is None:
+            references = list(range(18))
+
+        lines = [
+            "# 环形道正式运动段电子地图匹配实验报告",
+            "",
+            "## 1. 实验目的",
+            "## 2. 实验数据与分析范围",
+            "## 3. 异常数据分析",
+            "短时异常段和持续异常段由统一规则动态识别。",
+            "发现样本与独立验证统计均已给出。",
+            "## 4. 方法与数学模型",
+            "Doppler 速度的基本观测方程。",
+            "公式（13）：u^T v_r - b_dot_r = u^T v_s + lambda D - b_dot_s。",
+            "公式（14）：v_Doppler = sqrt(v_E^2 + v_N^2)。",
+        ]
+        for index in range(10):
+            lines.extend(["", f"| 表{index + 1} | 值 |", "| --- | --- |", f"| {index + 1} | ok |"])
+        for position, image_index in enumerate(references, start=1):
+            lines.extend(["", f"![图{position}]({image_paths[image_index].name})"])
+
+        markdown = root / EXPECTED_MD_NAME
+        docx = root / EXPECTED_DOCX_NAME
+        markdown.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.report.markdown_to_docx(markdown, docx)
+        return markdown, docx, image_paths
+
+    def test_validator_checks_titles_terms_dynamic_evidence_tables_figures_and_package(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            markdown, docx, _ = self._build_fixture(Path(temp_dir))
+
+            result = self.report.validate_final_report_artifacts(markdown, docx)
+
+        self.assertEqual(result["表格数"], 10)
+        self.assertEqual(result["图片数"], 18)
+        self.assertEqual(result["图片关系数"], 18)
+        self.assertTrue(result["DOCX包完整"])
+
+    def test_validator_rejects_repeated_source_figure(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            markdown, docx, _ = self._build_fixture(
+                Path(temp_dir), references=[*range(17), 0]
+            )
+
+            with self.assertRaisesRegex(ValueError, "重复"):
+                self.report.validate_final_report_artifacts(markdown, docx)
+
+    def test_validator_rejects_one_pixel_placeholder(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            markdown, docx, _ = self._build_fixture(Path(temp_dir), small_index=0)
+
+            with self.assertRaisesRegex(ValueError, "像素尺寸"):
+                self.report.validate_final_report_artifacts(markdown, docx)
+
+    def test_validator_rejects_source_and_embedded_figure_mismatch(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            markdown, docx, image_paths = self._build_fixture(Path(temp_dir))
+            self._write_figure(image_paths[0], 99)
+
+            with self.assertRaisesRegex(ValueError, "内容不一致"):
+                self.report.validate_final_report_artifacts(markdown, docx)
+
+
+if __name__ == "__main__":
+    unittest.main()
