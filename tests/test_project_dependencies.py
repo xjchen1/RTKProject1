@@ -21,10 +21,10 @@ class ProjectDependencyTests(unittest.TestCase):
             for requirement in re.findall(r'["\']([^"\']+)["\']', dependencies.group(1))
         }
 
+        required = {"georinex", "python-docx", "pyproj"}
         self.assertTrue(
-            {"georinex", "python-docx"}.issubset(dependency_names),
-            f"missing report runtime dependencies: "
-            f"{sorted({'georinex', 'python-docx'} - dependency_names)}",
+            required.issubset(dependency_names),
+            f"missing report runtime dependencies: {sorted(required - dependency_names)}",
         )
 
 
