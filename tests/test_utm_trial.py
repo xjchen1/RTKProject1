@@ -53,6 +53,14 @@ class UtmTrialTests(unittest.TestCase):
             self.assertFalse((root / "formal_motion_map_validation").exists())
             self.assertTrue((output_dir / "环形道_UTM地图匹配试算说明.md").exists())
 
+    def test_project_entrypoint_uses_isolated_trial_output(self):
+        source = (ROOT / "trial_环形道_utm_map_matching.py").read_text(encoding="utf-8")
+        self.assertIn('REPORT_ROOT / "utm_trial"', source)
+        self.assertIn("build_fixed_utm_track", source)
+        self.assertIn("detect_anomaly_segments", source)
+        self.assertNotIn("REPORT_MD.write_text", source)
+        self.assertNotIn("REPORT_DOCX", source)
+
 
 if __name__ == "__main__":
     unittest.main()
