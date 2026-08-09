@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -10,7 +11,11 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from rtk_project.map_validation import MapPiece
-from rtk_project.utm_map_matching import build_fixed_utm_track
+from rtk_project.utm_map_matching import (
+    build_fixed_utm_track,
+    match_trajectory_to_utm_track,
+    unwrap_closed_station,
+)
 
 
 def piece(name, lon, lat, station):
@@ -52,6 +57,41 @@ class UtmTrackTests(unittest.TestCase):
         second = piece("second.txt", [116.01, 116.011], [40.0, 40.0], [0.0, 100.0])
         with self.assertRaisesRegex(ValueError, "connect"):
             build_fixed_utm_track([first, second], ["first.txt", "second.txt"], epsg=32650)
+
+    def test_matches_to_segment_and_interpolates_official_station(self):
+        track_piece = piece("line.txt", [117.0, 117.001], [40.0, 40.0], [0.0, 200.0])
+        track = build_fixed_utm_track([track_piece], ["line.txt"], epsg=32650)
+        trajectory = pd.DataFrame(
+            {"lon": [117.0005], "lat": [40.00001], "h": [0.0], "Q": [5], "ns": [10]},
+            index=pd.to_datetime(["2026-04-16 07:11:31"]),
+        )
+
+        matched = match_trajectory_to_utm_track(trajectory, track)
+
+        self.assertEqual(matched.iloc[0]["map_piece"], "line.txt")
+        self.assertAlmostEqual(float(matched.iloc[0]["segment_fraction"]), 0.5, places=3)
+        self.assertAlmostEqual(float(matched.iloc[0]["official_station_m"]), 100.0, places=2)
+        self.assertGreater(float(matched.iloc[0]["vertical_track_error_m"]), 1.0)
+        self.assertEqual(float(matched.iloc[0]["distance_m"]), float(matched.iloc[0]["vertical_track_error_m"]))
+
+    def test_projection_outside_finite_segment_uses_endpoint(self):
+        track_piece = piece("line.txt", [117.0, 117.001], [40.0, 40.0], [0.0, 200.0])
+        track = build_fixed_utm_track([track_piece], ["line.txt"], epsg=32650)
+        trajectory = pd.DataFrame(
+            {"lon": [116.999], "lat": [40.0]},
+            index=pd.to_datetime(["2026-04-16 07:11:31"]),
+        )
+        matched = match_trajectory_to_utm_track(trajectory, track)
+        self.assertEqual(float(matched.iloc[0]["segment_fraction"]), 0.0)
+        self.assertEqual(float(matched.iloc[0]["official_station_m"]), 0.0)
+
+    def test_unwraps_official_station_across_closed_zero(self):
+        result = unwrap_closed_station(
+            np.asarray([210.0, 218.0, 3.0, 12.0]),
+            origin_station_m=210.0,
+            loop_length_m=220.0,
+        )
+        self.assertTrue(np.allclose(result, [0.0, 8.0, 13.0, 22.0]))
 
 
 if __name__ == "__main__":

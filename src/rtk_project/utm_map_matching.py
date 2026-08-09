@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
+import pandas as pd
 from pyproj import Transformer
 
 from .map_validation import MapPiece
@@ -79,3 +80,67 @@ def build_fixed_utm_track(
         station_m=station,
         segment_piece=np.asarray(segment_piece, dtype=object),
     )
+
+
+def match_trajectory_to_utm_track(trajectory: pd.DataFrame, track: UtmTrack) -> pd.DataFrame:
+    required = {"lon", "lat"}
+    missing = required - set(trajectory.columns)
+    if missing:
+        raise ValueError(f"trajectory is missing required columns: {sorted(missing)}")
+    forward = Transformer.from_crs("EPSG:4326", f"EPSG:{track.epsg}", always_xy=True)
+    inverse = Transformer.from_crs(f"EPSG:{track.epsg}", "EPSG:4326", always_xy=True)
+    point_e, point_n = forward.transform(trajectory["lon"].to_numpy(), trajectory["lat"].to_numpy())
+    ax = track.easting_m[:-1]
+    ay = track.northing_m[:-1]
+    dx = np.diff(track.easting_m)
+    dy = np.diff(track.northing_m)
+    length2 = dx * dx + dy * dy
+    rows = []
+    for timestamp, source, east, north in zip(trajectory.index, trajectory.itertuples(), point_e, point_n):
+        fraction = np.clip(((east - ax) * dx + (north - ay) * dy) / length2, 0.0, 1.0)
+        projected_e = ax + fraction * dx
+        projected_n = ay + fraction * dy
+        distance = np.hypot(east - projected_e, north - projected_n)
+        segment_index = int(np.argmin(distance))
+        t = float(fraction[segment_index])
+        proj_lon, proj_lat = inverse.transform(
+            float(projected_e[segment_index]),
+            float(projected_n[segment_index]),
+        )
+        official_station = track.station_m[segment_index] + t * (
+            track.station_m[segment_index + 1] - track.station_m[segment_index]
+        )
+        row = {
+            "time": timestamp,
+            "lon": float(source.lon),
+            "lat": float(source.lat),
+            "utm_e_m": float(east),
+            "utm_n_m": float(north),
+            "proj_utm_e_m": float(projected_e[segment_index]),
+            "proj_utm_n_m": float(projected_n[segment_index]),
+            "proj_lon": float(proj_lon),
+            "proj_lat": float(proj_lat),
+            "map_piece": str(track.segment_piece[segment_index]),
+            "map_segment_index": segment_index,
+            "segment_fraction": t,
+            "official_station_m": float(official_station),
+            "vertical_track_error_m": float(distance[segment_index]),
+            "distance_m": float(distance[segment_index]),
+        }
+        for column in ("h", "Q", "ns"):
+            if hasattr(source, column):
+                row[column] = getattr(source, column)
+        rows.append(row)
+    return pd.DataFrame(rows).set_index("time")
+
+
+def unwrap_closed_station(station, origin_station_m: float, loop_length_m: float) -> np.ndarray:
+    station = np.asarray(station, dtype=float)
+    if station.ndim != 1 or len(station) == 0 or loop_length_m <= 0.0:
+        raise ValueError("station must be a non-empty vector and loop length must be positive")
+    relative = np.empty(len(station), dtype=float)
+    relative[0] = ((station[0] - origin_station_m + loop_length_m / 2.0) % loop_length_m) - loop_length_m / 2.0
+    for index in range(1, len(station)):
+        step = ((station[index] - station[index - 1] + loop_length_m / 2.0) % loop_length_m) - loop_length_m / 2.0
+        relative[index] = relative[index - 1] + step
+    return relative
