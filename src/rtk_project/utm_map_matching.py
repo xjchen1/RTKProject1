@@ -89,7 +89,10 @@ def match_trajectory_to_utm_track(trajectory: pd.DataFrame, track: UtmTrack) -> 
         raise ValueError(f"trajectory is missing required columns: {sorted(missing)}")
     forward = Transformer.from_crs("EPSG:4326", f"EPSG:{track.epsg}", always_xy=True)
     inverse = Transformer.from_crs(f"EPSG:{track.epsg}", "EPSG:4326", always_xy=True)
-    point_e, point_n = forward.transform(trajectory["lon"].to_numpy(), trajectory["lat"].to_numpy())
+    point_e, point_n = forward.transform(
+        trajectory["lon"].astype(float).tolist(),
+        trajectory["lat"].astype(float).tolist(),
+    )
     ax = track.easting_m[:-1]
     ay = track.northing_m[:-1]
     dx = np.diff(track.easting_m)
