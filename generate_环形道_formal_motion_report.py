@@ -12,6 +12,7 @@
 
 import math
 import re
+import shutil
 import sys
 import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor
@@ -64,6 +65,15 @@ from rtk_project.map_validation import (  # noqa: E402
     validate_horizontal_baseline_against_map,
     lonlat_to_xy,
 )
+from rtk_project.utm_formal import (  # noqa: E402
+    build_official_lap_rows,
+    build_official_mileage_detail,
+    compute_official_projected_speed,
+)
+from rtk_project.utm_map_matching import (  # noqa: E402
+    build_fixed_utm_track,
+    match_trajectory_to_utm_track,
+)
 from generate_环形道_single_base_report import build_main_loop, project_to_loop  # noqa: E402
 from compute_环形道_doppler_velocity import OBS_FILES  # noqa: E402
 
@@ -89,15 +99,22 @@ DISCOVERY_ROLE = "发现样本"
 REPLICATION_ROLE = "重复验证样本"
 
 REPORT_ROOT = ROOT / "outputs" / "环形道" / "reports"
-ANOMALY_REPORT_DIR = REPORT_ROOT / "anomaly_analysis"
-FORMAL_MAP_DIR = REPORT_ROOT / "formal_motion_map_validation"
-FORMAL_BASELINE_DIR = REPORT_ROOT / "formal_motion_baseline_validation"
-FORMAL_MAP_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_map_validation"
-FORMAL_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "formal_motion_baseline_validation"
-MAP_VALIDATION_DIR = REPORT_ROOT / "map_validation"
-MAP_VALIDATION_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "map_validation"
-REPORT_MD = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_异常数据分析修订版.md"
-REPORT_DOCX = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_异常数据分析修订版.docx"
+UTM_FORMAL_ROOT = REPORT_ROOT / "utm_formal"
+ANOMALY_REPORT_DIR = UTM_FORMAL_ROOT / "anomaly_analysis"
+FORMAL_MAP_DIR = UTM_FORMAL_ROOT / "map_validation"
+FORMAL_BASELINE_DIR = UTM_FORMAL_ROOT / "baseline_validation"
+FORMAL_MAP_FIG_DIR = UTM_FORMAL_ROOT / "figures" / "map_validation"
+FORMAL_FIG_DIR = UTM_FORMAL_ROOT / "figures" / "baseline_validation"
+MAP_VALIDATION_DIR = UTM_FORMAL_ROOT / "speed"
+MAP_VALIDATION_FIG_DIR = UTM_FORMAL_ROOT / "figures" / "speed"
+LEGACY_DOPPLER_DIR = REPORT_ROOT / "map_validation"
+LEGACY_DOPPLER_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "map_validation"
+REPORT_MD = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.md"
+REPORT_DOCX = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.docx"
+ORDERED_PIECES = (
+    "1zT3合并总(无属性版)_pos_Pieces.txt",
+    "new_2Z-T1-合并终(无属性版)_pos2_Pieces.txt",
+)
 
 PERSISTENT_COLORS = {
     "主站": "#d62728",
@@ -182,6 +199,30 @@ COORDINATE_PASS_DIAGNOSTIC_COLUMNS = [
 ]
 
 
+def prepare_doppler_artifacts() -> None:
+    """将本次报告需要的既有 Doppler 结果复制到独立输出目录。"""
+    csv_names = ["环形道_GNSS_Doppler速度对比统计.csv"]
+    for vehicle in VEHICLE_COLORS:
+        csv_names.extend(
+            [
+                f"{vehicle}_GNSS_Doppler速度时间序列.csv",
+                f"{vehicle}_GNSS_Doppler速度时间序列_0700_0745.csv",
+                f"{vehicle}_GNSS_Doppler速度与位置差分速度对比.csv",
+            ]
+        )
+    for name in csv_names:
+        source = LEGACY_DOPPLER_DIR / name
+        if not source.is_file():
+            raise FileNotFoundError(f"缺少已验证的 Doppler 输出：{source}")
+        shutil.copy2(source, MAP_VALIDATION_DIR / name)
+
+    figure_name = "环形道_GNSS_Doppler速度与位置差分速度对比.png"
+    figure_source = LEGACY_DOPPLER_FIG_DIR / figure_name
+    if not figure_source.is_file():
+        raise FileNotFoundError(f"缺少已验证的 Doppler 图件：{figure_source}")
+    shutil.copy2(figure_source, MAP_VALIDATION_FIG_DIR / figure_name)
+
+
 def main() -> int:
     configure_matplotlib()
     ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -191,10 +232,14 @@ def main() -> int:
     FORMAL_FIG_DIR.mkdir(parents=True, exist_ok=True)
     MAP_VALIDATION_DIR.mkdir(parents=True, exist_ok=True)
     MAP_VALIDATION_FIG_DIR.mkdir(parents=True, exist_ok=True)
+    prepare_doppler_artifacts()
 
     electronic_map_pieces = load_electronic_map(MAP_DIR)
     main_loop = build_main_loop(electronic_map_pieces)
     fixed_centerline_pieces = build_fixed_centerline_pieces(main_loop)
+    utm_track = build_fixed_utm_track(electronic_map_pieces, ORDERED_PIECES, epsg=32650)
+    if utm_track.loop_length_m <= 0.0:
+        raise ValueError("第5列正式累计里程未形成有效闭合环线长度")
 
     full_base_trajectory = filter_time_range(load_llh_solution(BASE_SINGLE_POS, status_filter="single"), FULL_START, END)
     full_rover_baselines = {
@@ -216,8 +261,12 @@ def main() -> int:
         "从站1": filter_time_range(fuse_baseline_with_base(formal_rover_baselines["从站1"], formal_base_trajectory), START, END),
         "从站2": filter_time_range(fuse_baseline_with_base(formal_rover_baselines["从站2"], formal_base_trajectory), START, END),
     }
+    full_matched_by_vehicle = {
+        vehicle: match_trajectory_to_utm_track(trajectory, utm_track)
+        for vehicle, trajectory in full_period_trajectories.items()
+    }
     matched_by_vehicle = {
-        vehicle: match_trajectory_to_map(trajectory, fixed_centerline_pieces)
+        vehicle: match_trajectory_to_utm_track(trajectory, utm_track)
         for vehicle, trajectory in formal_trajectories.items()
     }
 

@@ -6,8 +6,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 
-EXPECTED_MD_NAME = "环形道正式运动段电子地图匹配实验报告_异常数据分析修订版.md"
-EXPECTED_DOCX_NAME = "环形道正式运动段电子地图匹配实验报告_异常数据分析修订版.docx"
+EXPECTED_MD_NAME = "环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.md"
+EXPECTED_DOCX_NAME = "环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.docx"
 LEGACY_FINALIZE_NAME = "环形道正式运动段电子地图匹配实验报告_Doppler速度修订_legacy_finalize.docx"
 
 
@@ -35,6 +35,22 @@ class FinalReportOutputContractTests(unittest.TestCase):
         self.assertEqual(self.legacy.OUTPUT_DOCX.parent, self.legacy.REPORT_DIR)
         self.assertEqual(self.legacy.OUTPUT_DOCX.name, LEGACY_FINALIZE_NAME)
         self.assertNotEqual(self.legacy.OUTPUT_DOCX, self.report.REPORT_DOCX)
+
+    def test_utm_formal_outputs_are_isolated_below_reports(self):
+        self.assertEqual(
+            self.report.UTM_FORMAL_ROOT,
+            self.report.REPORT_ROOT / "utm_formal",
+        )
+        for path in (
+            self.report.ANOMALY_REPORT_DIR,
+            self.report.FORMAL_MAP_DIR,
+            self.report.FORMAL_BASELINE_DIR,
+            self.report.FORMAL_MAP_FIG_DIR,
+            self.report.FORMAL_FIG_DIR,
+            self.report.MAP_VALIDATION_DIR,
+            self.report.MAP_VALIDATION_FIG_DIR,
+        ):
+            self.assertTrue(path.is_relative_to(self.report.UTM_FORMAL_ROOT))
 
 
 class FinalReportArtifactValidationTests(unittest.TestCase):

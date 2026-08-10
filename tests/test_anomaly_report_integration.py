@@ -44,7 +44,19 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
     def test_anomaly_outputs_have_a_dedicated_report_directory(self):
         report = importlib.import_module("generate_环形道_formal_motion_report")
 
-        self.assertEqual(report.ANOMALY_REPORT_DIR, report.REPORT_ROOT / "anomaly_analysis")
+        self.assertEqual(report.ANOMALY_REPORT_DIR, report.UTM_FORMAL_ROOT / "anomaly_analysis")
+
+    def test_formal_report_main_uses_utm_matching_and_official_station_helpers(self):
+        source = self.source
+        main_source = source[
+            source.index("def main() -> int:") : source.index("def configure_matplotlib")
+        ]
+
+        self.assertIn("build_fixed_utm_track", main_source)
+        self.assertIn("match_trajectory_to_utm_track", main_source)
+        self.assertIn("full_matched_by_vehicle", main_source)
+        self.assertNotIn("match_trajectory_to_map(", main_source)
+        self.assertIn("utm_track.loop_length_m", main_source)
 
     def test_report_section_order_and_terms_match_anomaly_revision(self):
         source = self.source
