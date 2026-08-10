@@ -269,6 +269,16 @@ def main() -> int:
         vehicle: match_trajectory_to_utm_track(trajectory, utm_track)
         for vehicle, trajectory in formal_trajectories.items()
     }
+    for vehicle, matched in matched_by_vehicle.items():
+        required = {
+            "proj_utm_e_m",
+            "proj_utm_n_m",
+            "official_station_m",
+            "vertical_track_error_m",
+        }
+        missing = required - set(matched.columns)
+        if missing:
+            raise ValueError(f"{vehicle} UTM正式匹配结果缺少字段: {sorted(missing)}")
 
     anomaly_sensitivity_summary, anomaly_detail, filtered_matched_by_vehicle, intervals_by_vehicle = build_anomaly_outputs(
         matched_by_vehicle,
@@ -284,7 +294,8 @@ def main() -> int:
     plot_continuity_diagnosis(continuity_diagnosis)
     coordinate_passages = build_coordinate_passage_outputs(
         full_period_trajectories,
-        main_loop,
+        full_matched_by_vehicle,
+        utm_track,
         rinex_summaries,
         continuity_solutions,
         matched_by_vehicle,
@@ -292,11 +303,12 @@ def main() -> int:
     )
     speed_summary, projected_speed_summary, speed_stage_summary = build_speed_and_lap_outputs(
         main_loop,
-        fixed_centerline_pieces,
+        full_matched_by_vehicle,
         full_period_trajectories,
         intervals_by_vehicle,
+        utm_track,
     )
-    plot_analysis_scope(main_loop, full_period_trajectories, intervals_by_vehicle)
+    plot_analysis_scope(utm_track, full_matched_by_vehicle, intervals_by_vehicle)
     map_summary = build_formal_map_outputs(matched_by_vehicle, fixed_centerline_pieces, intervals_by_vehicle)
     baseline_summary, baseline_validations = build_formal_baseline_outputs(
         matched_by_vehicle,
@@ -309,9 +321,9 @@ def main() -> int:
         intervals_by_vehicle,
     )
     en_residual_summary = build_baseline_component_residual_summary(baseline_validations, baseline_filtered_validations)
-    mileage_summary = build_formal_mileage_diff_outputs(main_loop, matched_by_vehicle, formal_rover_baselines)
+    mileage_summary = build_formal_mileage_diff_outputs(utm_track, matched_by_vehicle, formal_rover_baselines)
     mileage_filtered_summary = build_formal_mileage_diff_outputs(
-        main_loop,
+        utm_track,
         filtered_matched_by_vehicle,
         formal_rover_baselines,
         output_suffix="剔除后",
@@ -987,11 +999,16 @@ def load_doppler_speed_frames() -> dict[str, pd.DataFrame]:
 
 def _lap_windows_for_trajectory(
     vehicle: str,
-    trajectory: pd.DataFrame,
-    loop,
+    full_matched: pd.DataFrame,
+    utm_track,
     common_zero_station: float,
 ):
-    lap_records = compute_lap_rows(vehicle, trajectory, loop, common_zero_station)
+    lap_records = compute_lap_rows(
+        vehicle,
+        full_matched,
+        utm_track,
+        common_zero_station,
+    )
     starts = [pd.Timestamp(record["开始时间"]) for record in lap_records]
     windows = []
     for index, record in enumerate(lap_records):
@@ -1153,7 +1170,8 @@ def coordinate_recurrence_summary(passages: pd.DataFrame) -> pd.DataFrame:
 
 def build_coordinate_passage_outputs(
     trajectories: dict[str, pd.DataFrame],
-    loop,
+    full_matched_by_vehicle: dict[str, pd.DataFrame],
+    utm_track,
     rinex_summaries: dict[str, pd.DataFrame],
     solution_frames_by_vehicle: dict[str, pd.DataFrame],
     matched_by_vehicle: dict[str, pd.DataFrame],
@@ -1163,13 +1181,13 @@ def build_coordinate_passage_outputs(
     """Find each vehicle/lap passage by coordinates and persist enriched diagnostics."""
     rinex_summaries = ensure_coordinate_rinex_summaries(rinex_summaries, obs_files)
     start_lonlat, end_lonlat = load_occlusion_coordinate_segment()
-    common_zero_station = main_formal_start_station(trajectories, loop)
+    common_zero_station = main_formal_start_station(full_matched_by_vehicle)
     per_vehicle = []
     for vehicle in ["主站", "从站1", "从站2"]:
         lap_windows = _lap_windows_for_trajectory(
             vehicle,
-            trajectories[vehicle],
-            loop,
+            full_matched_by_vehicle[vehicle],
+            utm_track,
             common_zero_station,
         )
         per_vehicle.append(
@@ -1252,7 +1270,13 @@ def plot_anomaly_sensitivity_improvement(summary: pd.DataFrame) -> None:
     plt.close(fig)
 
 
-def build_speed_and_lap_outputs(loop, reference_track_pieces, trajectories, intervals_by_vehicle):
+def build_speed_and_lap_outputs(
+    loop,
+    full_matched_by_vehicle,
+    trajectories,
+    intervals_by_vehicle,
+    utm_track,
+):
     """Generate speed time series and speed-stage rows.
 
     速度图保留 `FULL_START` 之后的数据，用来展示准备段和起跑判定；正式误差统计
@@ -1263,7 +1287,7 @@ def build_speed_and_lap_outputs(loop, reference_track_pieces, trajectories, inte
     lap_rows = []
     raw_summary_rows = []
     projected_summary_rows = []
-    common_zero_station = main_formal_start_station(trajectories, loop)
+    common_zero_station = main_formal_start_station(full_matched_by_vehicle)
 
     for vehicle, trajectory in trajectories.items():
         raw_speed = compute_speed_series(trajectory, loop["projection"], "speed")
@@ -1271,13 +1295,20 @@ def build_speed_and_lap_outputs(loop, reference_track_pieces, trajectories, inte
         write_csv(MAP_VALIDATION_DIR / f"{vehicle}_速度时间序列.csv", raw_speed)
         raw_summary_rows.append(speed_summary_row(vehicle, raw_speed["speed_kmh"], "速度"))
 
-        matched = match_trajectory_to_map(trajectory, reference_track_pieces)
-        projected_speed = compute_projected_speed_series(matched, loop)
+        full_matched = full_matched_by_vehicle[vehicle]
+        projected_speed = compute_projected_speed_series(full_matched, utm_track)
         projected_speed_by_vehicle[vehicle] = projected_speed
         write_csv(MAP_VALIDATION_DIR / f"{vehicle}_电子地图投影后速度时间序列.csv", projected_speed)
         projected_summary_rows.append(speed_summary_row(vehicle, projected_speed["projected_speed_kmh"], "投影后速度"))
 
-        lap_rows.extend(compute_lap_rows(vehicle, trajectory, loop, common_zero_station))
+        lap_rows.extend(
+            compute_lap_rows(
+                vehicle,
+                full_matched,
+                utm_track,
+                common_zero_station,
+            )
+        )
 
     raw_summary = pd.DataFrame(raw_summary_rows)
     projected_summary = pd.DataFrame(projected_summary_rows)
@@ -1292,15 +1323,26 @@ def build_speed_and_lap_outputs(loop, reference_track_pieces, trajectories, inte
     return raw_summary, projected_summary, speed_stage_summary
 
 
-def plot_analysis_scope(loop, trajectories, intervals_by_vehicle) -> None:
+def plot_analysis_scope(utm_track, full_matched_by_vehicle, intervals_by_vehicle) -> None:
     """Show preparation segment, formal segment and common mileage zero in one figure."""
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
     fig, axes = plt.subplots(2, 1, figsize=(15, 9), gridspec_kw={"height_ratios": [1.35, 1.0]})
 
-    for vehicle, trajectory in trajectories.items():
-        speed = compute_speed_series(trajectory, loop["projection"], "speed")["speed_kmh"]
-        smooth = speed.rolling(5, center=True, min_periods=1).median()
-        axes[0].plot(speed.index, smooth, color=colors[vehicle], lw=1.15, label=f"{vehicle}速度（5历元中值）")
+    for vehicle in ["主站", "从站1", "从站2"]:
+        speed = pd.read_csv(
+            MAP_VALIDATION_DIR / f"{vehicle}_GNSS_Doppler速度时间序列_0700_0745.csv",
+            parse_dates=["time"],
+        ).set_index("time")
+        smooth = pd.to_numeric(speed["doppler_speed_kmh"], errors="coerce").rolling(
+            5, center=True, min_periods=1
+        ).median()
+        axes[0].plot(
+            speed.index,
+            smooth,
+            color=colors[vehicle],
+            lw=1.15,
+            label=f"{vehicle} Doppler速度（5历元中值）",
+        )
 
     prep_start = pd.Timestamp(PREP_START)
     prep_end = pd.Timestamp(PREP_END)
@@ -1314,19 +1356,22 @@ def plot_analysis_scope(loop, trajectories, intervals_by_vehicle) -> None:
     axes[0].grid(True, alpha=0.25)
     dedupe_axis_legend(axes[0], loc="upper left", ncols=2)
 
-    axes[1].plot(loop["x"], loop["y"], color="#555555", lw=1.2, label="固定轨道中心线")
-    base_formal = trajectories["主站"][trajectories["主站"].index >= formal_start]
-    zero_station, _, zero_lon, zero_lat = project_to_loop(
-        loop,
-        base_formal["lon"].iloc[:1].to_numpy(),
-        base_formal["lat"].iloc[:1].to_numpy(),
+    axes[1].plot(
+        utm_track.easting_m,
+        utm_track.northing_m,
+        color="#555555",
+        lw=1.2,
+        label="固定轨道中心线",
     )
-    zero_x, zero_y = lonlat_to_xy(zero_lon, zero_lat, loop["projection"])
+    zero = full_matched_by_vehicle["主站"].loc[formal_start:].iloc[0]
+    zero_x = float(zero["proj_utm_e_m"])
+    zero_y = float(zero["proj_utm_n_m"])
+    zero_station = float(zero["official_station_m"])
     axes[1].scatter(zero_x, zero_y, s=90, marker="*", color="#d62728", zorder=5, label="沿线相对位置零点")
     axes[1].annotate(
-        f"零点：{START}\nS={zero_station[0]:.3f} m",
-        xy=(zero_x[0], zero_y[0]),
-        xytext=(zero_x[0] + 130, zero_y[0] + 130),
+        f"零点：{START}\nS={zero_station:.3f} m",
+        xy=(zero_x, zero_y),
+        xytext=(zero_x + 130, zero_y + 130),
         arrowprops={"arrowstyle": "->", "lw": 1.0, "color": "#333333"},
         fontsize=10,
     )
@@ -1338,7 +1383,10 @@ def plot_analysis_scope(loop, trajectories, intervals_by_vehicle) -> None:
     axes[1].legend(loc="best")
 
     fig.tight_layout()
-    fig.savefig(MAP_VALIDATION_FIG_DIR / "环形道_实验时段划分与沿线相对位置零点.png", dpi=180)
+    fig.savefig(
+        MAP_VALIDATION_FIG_DIR / "环形道_实验时段划分与沿线相对位置零点_三车Doppler速度.png",
+        dpi=180,
+    )
     plt.close(fig)
 
 
@@ -1361,32 +1409,9 @@ def compute_speed_series(trajectory, projection, prefix):
     )
 
 
-def compute_projected_speed_series(matched, loop):
-    """Compute along-track speed estimate after each epoch has been projected to the reference track."""
-    loop_station_m, _, _, _ = project_to_loop(
-        loop,
-        matched["proj_lon"].to_numpy(),
-        matched["proj_lat"].to_numpy(),
-    )
-    continuous_station_m = unwrap_station_from_common_zero(loop_station_m, loop_station_m[0], loop["length"])
-    epoch_interval_s = matched.index.to_series().diff().dt.total_seconds().to_numpy()
-    projected_step_m = np.concatenate([[np.nan], np.abs(np.diff(continuous_station_m))])
-    speed_mps = projected_step_m / epoch_interval_s
-    speed_mps[(epoch_interval_s <= 0.0) | (epoch_interval_s > 2.0)] = np.nan
-    speed_kmh = speed_mps * 3.6
-    return pd.DataFrame(
-        {
-            "projected_speed_mps": speed_mps,
-            "projected_speed_kmh": speed_kmh,
-            "projected_speed_kmh_5epoch_median": pd.Series(speed_kmh, index=matched.index).rolling(5, center=True, min_periods=1).median(),
-            "dt_s": epoch_interval_s,
-            "projected_along_track_step_m": projected_step_m,
-            "map_piece": matched["map_piece"],
-            "map_segment_index": matched["map_segment_index"],
-            "Q": matched["Q"] if "Q" in matched.columns else np.nan,
-        },
-        index=matched.index,
-    )
+def compute_projected_speed_series(matched, utm_track):
+    """按电子地图第5列正式里程计算投影后沿线速度。"""
+    return compute_official_projected_speed(matched, utm_track.loop_length_m)
 
 
 def speed_summary_row(vehicle, speed_kmh, prefix):
@@ -1446,63 +1471,23 @@ def first_sustained_speed_crossing(speed, threshold_kmh, search_start):
     return search.index[-1]
 
 
-def main_formal_start_station(trajectories, loop) -> float:
-    """Return the loop station of the main vehicle at the formal-motion start."""
-    main_formal = trajectories["主站"].loc[pd.Timestamp(START) :]
+def main_formal_start_station(matched_by_vehicle) -> float:
+    """返回正式运动起点主站的第5列正式里程坐标。"""
+    main_formal = matched_by_vehicle["主站"].loc[pd.Timestamp(START) :]
     if main_formal.empty:
         raise ValueError("主站轨迹不包含正式运动起点或之后的历元")
-    station, _, _, _ = project_to_loop(
-        loop,
-        main_formal["lon"].iloc[:1].to_numpy(),
-        main_formal["lat"].iloc[:1].to_numpy(),
-    )
-    return float(station[0])
+    return float(main_formal["official_station_m"].iloc[0])
 
 
-def compute_lap_rows(vehicle, trajectory, loop, common_zero_station):
-    """Return lap start times after the formal start epoch.
-
-    `project_to_loop()` returns station coordinates on the closed main loop.
-    `unwrap_station_from_common_zero()` turns those modulo-loop stations into a
-    continuous mileage curve, so crossing the map zero point does not create a jump.
-    """
-    formal_trajectory = trajectory[trajectory.index >= pd.Timestamp(START)]
-    loop_station_m, _, _, _ = project_to_loop(
-        loop,
-        formal_trajectory["lon"].to_numpy(),
-        formal_trajectory["lat"].to_numpy(),
+def compute_lap_rows(vehicle, full_matched, utm_track, common_zero_station):
+    """用第5列正式里程返回正式起点之后的各圈起始时刻。"""
+    formal_matched = full_matched.loc[pd.Timestamp(START) :]
+    return build_official_lap_rows(
+        vehicle,
+        formal_matched,
+        common_origin_station_m=common_zero_station,
+        loop_length_m=utm_track.loop_length_m,
     )
-    continuous_mileage_m = unwrap_station_from_common_zero(
-        loop_station_m,
-        common_zero_station,
-        loop["length"],
-    )
-    rows = [
-        {
-            "对象": vehicle,
-            "圈次": 1,
-            "开始时间": formal_trajectory.index[0].strftime("%Y-%m-%d %H:%M:%S"),
-            "累计里程_m": float(continuous_mileage_m[0]),
-            "闭合主环线长度_m": float(loop["length"]),
-            "说明": "正式运动起点；累计里程公共零点由主站正式起点的空间位置定义",
-        }
-    ]
-    for lap in [2, 3]:
-        lap_start_threshold_m = (lap - 1) * loop["length"]
-        threshold_hits = np.flatnonzero(continuous_mileage_m >= lap_start_threshold_m)
-        if len(threshold_hits):
-            epoch_index = int(threshold_hits[0])
-            rows.append(
-                {
-                    "对象": vehicle,
-                    "圈次": lap,
-                    "开始时间": formal_trajectory.index[epoch_index].strftime("%Y-%m-%d %H:%M:%S"),
-                    "累计里程_m": float(continuous_mileage_m[epoch_index]),
-                    "闭合主环线长度_m": float(loop["length"]),
-                    "说明": f"从沿线相对位置零点起沿闭合主环线累计超过{lap - 1}圈",
-                }
-            )
-    return rows
 
 
 def plot_raw_speed(raw_series, speed_stage_summary, intervals_by_vehicle):
@@ -1680,7 +1665,7 @@ def plot_baseline_filter_improvement(full_summary: pd.DataFrame, filtered_summar
     plt.close(fig)
 
 
-def build_formal_mileage_diff_outputs(loop, matched, baselines, output_suffix=""):
+def build_formal_mileage_diff_outputs(utm_track, matched, baselines, output_suffix=""):
     """Compute signed cumulative mileage difference on the closed main loop.
 
     数学模型：
@@ -1691,62 +1676,27 @@ def build_formal_mileage_diff_outputs(loop, matched, baselines, output_suffix=""
     """
     summary_rows = []
     for rover in ["从站1", "从站2"]:
-        rover_baseline = baselines[rover]
-        aligned_epochs = (
-            matched["主站"]
-            .join(matched[rover], how="inner", lsuffix="_base", rsuffix="_rover")
-            .join(rover_baseline[["e", "n"]], how="inner")
+        detail = build_official_mileage_detail(
+            matched["主站"],
+            matched[rover],
+            loop_length_m=utm_track.loop_length_m,
         )
-        base_loop_station_m, base_main_loop_distance_m, _, _ = project_to_loop(
-            loop,
-            aligned_epochs["lon_base"].to_numpy(),
-            aligned_epochs["lat_base"].to_numpy(),
-        )
-        rover_loop_station_m, rover_main_loop_distance_m, _, _ = project_to_loop(
-            loop,
-            aligned_epochs["lon_rover"].to_numpy(),
-            aligned_epochs["lat_rover"].to_numpy(),
-        )
-        base_continuous_station_m = unwrap_station_from_common_zero(
-            base_loop_station_m,
-            base_loop_station_m[0],
-            loop["length"],
-        )
-        rover_continuous_station_m = unwrap_station_from_common_zero(
-            rover_loop_station_m,
-            base_loop_station_m[0],
-            loop["length"],
-        )
-        signed_mileage_diff_m = rover_continuous_station_m - base_continuous_station_m
-        abs_mileage_diff_m = np.abs(signed_mileage_diff_m)
-        valid_main_loop_epoch = (base_main_loop_distance_m <= 5.0) & (rover_main_loop_distance_m <= 5.0)
-        detail = pd.DataFrame(
-            {
-                "base_main_loop_station_m": base_loop_station_m,
-                "rover_main_loop_station_m": rover_loop_station_m,
-                "base_common_station_m": base_continuous_station_m,
-                "rover_common_station_m": rover_continuous_station_m,
-                "signed_mileage_diff_m": signed_mileage_diff_m,
-                "abs_mileage_diff_m": abs_mileage_diff_m,
-                "base_main_loop_distance_m": base_main_loop_distance_m,
-                "rover_main_loop_distance_m": rover_main_loop_distance_m,
-                "main_loop_valid_epoch": valid_main_loop_epoch,
-            },
-            index=aligned_epochs.index,
-        )
+        detail = detail.join(baselines[rover][["e", "n"]], how="inner")
         if output_suffix:
             detail_path = FORMAL_BASELINE_DIR / f"{rover}_正式运动段_{output_suffix}_along_track_relative_position.csv"
         else:
             detail_path = FORMAL_BASELINE_DIR / f"{rover}_正式运动段_cumulative_mileage_diff.csv"
         write_csv(detail_path, detail)
         valid_detail = detail[detail["main_loop_valid_epoch"]]
+        signed_mileage_diff_m = detail["signed_mileage_diff_m"]
+        abs_mileage_diff_m = detail["abs_mileage_diff_m"]
         summary_rows.append(
             {
                 "rover": f"主站-{rover}",
                 "epochs": int(len(detail)),
-                "loop_length_m": float(loop["length"]),
-                "initial_signed_mileage_diff_m": float(signed_mileage_diff_m[0]),
-                "final_signed_mileage_diff_m": float(signed_mileage_diff_m[-1]),
+                "loop_length_m": float(utm_track.loop_length_m),
+                "initial_signed_mileage_diff_m": float(signed_mileage_diff_m.iloc[0]),
+                "final_signed_mileage_diff_m": float(signed_mileage_diff_m.iloc[-1]),
                 "abs_mileage_diff_p95_m": percentile(abs_mileage_diff_m, 95),
                 "abs_mileage_diff_max_m": float(np.nanmax(abs_mileage_diff_m)),
                 "main_loop_valid_epochs": int(len(valid_detail)),
@@ -1864,7 +1814,10 @@ def plot_formal_baseline_length(validations, intervals_by_vehicle) -> None:
 
 
 def load_speed_series(vehicle: str) -> pd.DataFrame:
-    speed = pd.read_csv(MAP_VALIDATION_DIR / f"{vehicle}_速度时间序列.csv")
+    """读取各车 GPS L1 Doppler 速度，用于正式报告组合图。"""
+    speed = pd.read_csv(
+        MAP_VALIDATION_DIR / f"{vehicle}_GNSS_Doppler速度时间序列_0700_0745.csv"
+    )
     speed["time"] = pd.to_datetime(speed["time"])
     return speed.set_index("time").sort_index()
 
@@ -1885,8 +1838,17 @@ def plot_formal_baseline_length_speed(validations, intervals_by_vehicle) -> None
         ax_speed = ax.twinx()
         for vehicle in ["主站", rover]:
             speed = speed_by_vehicle[vehicle].loc[validation.index.min() : validation.index.max()]
-            smooth_speed = speed["speed_kmh"].rolling(5, center=True, min_periods=1).median()
-            ax_speed.plot(speed.index, smooth_speed, color=colors[vehicle], lw=0.9, alpha=0.62, label=f"{vehicle}速度")
+            smooth_speed = pd.to_numeric(
+                speed["doppler_speed_kmh"], errors="coerce"
+            ).rolling(5, center=True, min_periods=1).median()
+            ax_speed.plot(
+                speed.index,
+                smooth_speed,
+                color=colors[vehicle],
+                lw=0.9,
+                alpha=0.62,
+                label=f"{vehicle} Doppler速度",
+            )
         ax_speed.set_ylabel("Speed (km/h)")
         ax_speed.grid(False)
 
@@ -1899,7 +1861,10 @@ def plot_formal_baseline_length_speed(validations, intervals_by_vehicle) -> None
         ax.legend(combined.values(), combined.keys(), loc="upper right", ncol=2)
     axes[-1].set_xlabel("Time (GPST)")
     fig.tight_layout()
-    fig.savefig(FORMAL_FIG_DIR / "环形道_正式运动段基线长度与速度随时间变化.png", dpi=180)
+    fig.savefig(
+        FORMAL_FIG_DIR / "环形道_正式运动段基线长度与Doppler速度随时间变化.png",
+        dpi=180,
+    )
     plt.close(fig)
 
 

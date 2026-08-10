@@ -2,7 +2,6 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 from unittest.mock import call, patch
@@ -57,6 +56,24 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertIn("full_matched_by_vehicle", main_source)
         self.assertNotIn("match_trajectory_to_map(", main_source)
         self.assertIn("utm_track.loop_length_m", main_source)
+
+    def test_formal_downstream_calculations_use_official_station(self):
+        source = self.source
+        speed = source[
+            source.index("def compute_projected_speed_series") : source.index(
+                "def speed_summary_row"
+            )
+        ]
+        mileage = source[
+            source.index("def build_formal_mileage_diff_outputs") : source.index(
+                "def load_mileage_diff_detail"
+            )
+        ]
+
+        self.assertIn("compute_official_projected_speed", speed)
+        self.assertNotIn("project_to_loop(", speed)
+        self.assertIn("build_official_mileage_detail", mileage)
+        self.assertNotIn("project_to_loop(", mileage)
 
     def test_report_section_order_and_terms_match_anomaly_revision(self):
         source = self.source
@@ -243,10 +260,6 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
             map_validation_fig_dir = output_root / "figures" / "map_validation"
             report_md = report_root / "report.md"
             report_docx = report_root / "report.docx"
-            map_validation_dir.mkdir(parents=True)
-            for vehicle in ("主站", "从站1", "从站2"):
-                source = report.MAP_VALIDATION_DIR / f"{vehicle}_GNSS_Doppler速度时间序列.csv"
-                shutil.copy2(source, map_validation_dir / source.name)
             with (
                 patch.object(report, "REPORT_ROOT", report_root),
                 patch.object(report, "ANOMALY_REPORT_DIR", anomaly_dir),
@@ -705,29 +718,20 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
     def test_all_vehicle_lap_mileage_uses_main_formal_start_station_as_common_zero(self):
         report = importlib.import_module("generate_环形道_formal_motion_report")
         index = pd.date_range(report.START, periods=2, freq="s")
-        trajectories = {
-            "主站": pd.DataFrame({"lon": [1.0, 1.1], "lat": [0.0, 0.0]}, index=index),
-            "从站1": pd.DataFrame({"lon": [2.0, 2.1], "lat": [0.0, 0.0]}, index=index),
-            "从站2": pd.DataFrame({"lon": [3.0, 3.1], "lat": [0.0, 0.0]}, index=index),
+        matched = {
+            "主站": pd.DataFrame({"official_station_m": [10.0, 11.0]}, index=index),
+            "从站1": pd.DataFrame({"official_station_m": [30.0, 31.0]}, index=index),
+            "从站2": pd.DataFrame({"official_station_m": [95.0, 96.0]}, index=index),
         }
-        stations = {
-            1.0: [10.0, 11.0],
-            2.0: [30.0, 31.0],
-            3.0: [95.0, 96.0],
+        utm_track = type("Track", (), {"loop_length_m": 100.0})()
+
+        common_zero = report.main_formal_start_station(matched)
+        rows = {
+            vehicle: report.compute_lap_rows(
+                vehicle, vehicle_matched, utm_track, common_zero
+            )
+            for vehicle, vehicle_matched in matched.items()
         }
-
-        def fake_project(_loop, lon, lat):
-            values = stations[float(lon[0])]
-            return pd.Series(values).to_numpy(), None, lon, lat
-
-        with patch.object(report, "project_to_loop", side_effect=fake_project):
-            common_zero = report.main_formal_start_station(trajectories, {"length": 100.0})
-            rows = {
-                vehicle: report.compute_lap_rows(
-                    vehicle, trajectory, {"length": 100.0}, common_zero
-                )
-                for vehicle, trajectory in trajectories.items()
-            }
 
         self.assertEqual(common_zero, 10.0)
         self.assertEqual(rows["主站"][0]["累计里程_m"], 0.0)
@@ -816,16 +820,18 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
 
     def test_real_main_third_pass_best_matches_kml_endpoints(self):
         report = importlib.import_module("generate_环形道_formal_motion_report")
-        loop = report.build_main_loop(report.load_electronic_map(report.MAP_DIR))
+        pieces = report.load_electronic_map(report.MAP_DIR)
+        utm_track = report.build_fixed_utm_track(pieces, report.ORDERED_PIECES, epsg=32650)
         main = report.filter_time_range(
             report.load_llh_solution(report.BASE_SINGLE_POS, status_filter="single"),
             report.FULL_START,
             report.END,
         )
-        trajectories = {"主站": main}
-        common_zero = report.main_formal_start_station(trajectories, loop)
+        main_matched = report.match_trajectory_to_utm_track(main, utm_track)
+        matched = {"主站": main_matched}
+        common_zero = report.main_formal_start_station(matched)
         windows = report._lap_windows_for_trajectory(
-            "主站", main, loop, common_zero
+            "主站", main_matched, utm_track, common_zero
         )
         start_lonlat, end_lonlat = report.load_occlusion_coordinate_segment()
         passages = report.find_coordinate_segment_passes(
