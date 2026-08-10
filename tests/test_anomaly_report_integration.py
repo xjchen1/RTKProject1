@@ -1065,6 +1065,46 @@ class MarkdownDocxContractTests(unittest.TestCase):
         self.assertIn("期望2列", message)
         self.assertIn("实际1列", message)
 
+    def test_wide_markdown_table_uses_landscape_and_repeatable_unsplit_rows(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            markdown = root / "report.md"
+            header = "| " + " | ".join(f"列{i}" for i in range(1, 11)) + " |"
+            separator = "| " + " | ".join("---" for _ in range(10)) + " |"
+            values = "| " + " | ".join(str(i) for i in range(1, 11)) + " |"
+            markdown.write_text(
+                "# 标题\n\n" + header + "\n" + separator + "\n" + values + "\n\n表后正文\n",
+                encoding="utf-8",
+            )
+            docx_path = root / "report.docx"
+            self.report.markdown_to_docx(markdown, docx_path)
+            document = self.report.Document(docx_path)
+
+        self.assertEqual(len(document.sections), 3)
+        self.assertEqual(document.sections[1].orientation, self.report.WD_ORIENT.LANDSCAPE)
+        self.assertEqual(document.sections[2].orientation, self.report.WD_ORIENT.PORTRAIT)
+        rows = document.tables[0].rows
+        self.assertTrue(rows[0]._tr.xpath("./w:trPr/w:tblHeader"))
+        self.assertTrue(all(row._tr.xpath("./w:trPr/w:cantSplit") for row in rows))
+
+    def test_short_nine_column_table_remains_in_portrait_section(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            markdown = root / "report.md"
+            header = "| " + " | ".join(f"列{i}" for i in range(1, 10)) + " |"
+            separator = "| " + " | ".join("---" for _ in range(9)) + " |"
+            values = "| " + " | ".join(str(i) for i in range(1, 10)) + " |"
+            markdown.write_text(
+                "# 标题\n\n" + header + "\n" + separator + "\n" + values + "\n",
+                encoding="utf-8",
+            )
+            docx_path = root / "report.docx"
+            self.report.markdown_to_docx(markdown, docx_path)
+            document = self.report.Document(docx_path)
+
+        self.assertEqual(len(document.sections), 1)
+        self.assertEqual(document.sections[0].orientation, self.report.WD_ORIENT.PORTRAIT)
+
     def test_table_escapes_pipes_backslashes_and_newlines_and_docx_restores_them(self):
         markdown_table = self.report.table(
             ["名称", "说明"],

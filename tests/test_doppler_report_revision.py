@@ -47,15 +47,15 @@ class DopplerReportRevisionTests(unittest.TestCase):
             Path(speed_figures.ROOT) / "outputs" / "环形道" / "reports",
         )
 
-    def test_report_references_revised_figures_from_reports_root(self):
+    def test_report_references_revised_figures_from_isolated_utm_formal_tree(self):
         source = Path(formal_report.__file__).read_text(encoding="utf-8")
 
         self.assertIn(
-            '"![实验时段划分与沿线相对位置零点](环形道_实验时段划分与沿线相对位置零点_三车Doppler速度.png)"',
+            '"![实验时段划分与沿线相对位置零点](utm_formal/figures/speed/环形道_实验时段划分与沿线相对位置零点_三车Doppler速度.png)"',
             source,
         )
         self.assertIn(
-            '"![正式运动段基线长度与Doppler速度随时间变化](环形道_正式运动段基线长度与Doppler速度随时间变化.png)"',
+            '"![正式运动段基线长度与Doppler速度随时间变化](utm_formal/figures/baseline_validation/环形道_正式运动段基线长度与Doppler速度随时间变化.png)"',
             source,
         )
 

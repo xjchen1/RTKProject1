@@ -28,7 +28,10 @@ import matplotlib.ticker as mticker
 import numpy as np
 import pandas as pd
 from docx import Document
-from docx.shared import Inches
+from docx.enum.section import WD_ORIENT, WD_SECTION
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt
 from PIL import Image, UnidentifiedImageError
 
 
@@ -2217,7 +2220,7 @@ def build_report(
             f"本次运行共识别 {len(anomaly_detail)} 个异常段，其中短时异常段 {int((anomaly_detail['异常类型'] == '短时异常段').sum())} 个、持续异常段 {int((anomaly_detail['异常类型'] == '持续异常段').sum())} 个。下表列出全部持续异常段和每车 d_perp 最大的两个短时异常段；具体数量均由本次运行结果动态生成。全部异常段的逐段口径和数值见 `utm_formal/anomaly_analysis/环形道_正式运动段_全部异常段明细.csv`，汇总见 `utm_formal/anomaly_analysis/环形道_正式运动段_异常段汇总.csv`。",
             "",
             table(
-                ["对象", "类型", "开始时间", "结束时间", "历元数", "持续(s)", "垂直轨道方向误差Mean(m)", "垂直轨道方向误差Max(m)", "依据"],
+                ["对象", "类型", "开始时间", "结束时间", "历元数", "持续(s)", "d_perp Mean(m)", "d_perp Max(m)", "判定依据"],
                 key_anomaly_rows(anomaly_detail),
             ),
             "",
@@ -2326,7 +2329,7 @@ def build_report(
             f"按轨道车辆运动连续性约束，本报告采用两类异常段。持续异常段为 d_perp > 5 m、按相邻间隔不超过 3 s 合并后持续时间超过 10 s 的区段：{persistent_descriptions}；短时异常段为同一次检测中持续时间不超过 10 s 的区段。敏感性分析剔除全部异常段。",
             "",
             table(
-                ["对象", "全量历元", "持续异常剔除", "短时异常剔除", "单车有效历元保留比例", "全量Mean(m)", "剔除后Mean(m)", "全量RMSE(m)", "剔除后RMSE(m)", "全量P95(m)", "剔除后P95(m)", "剔除后Max(m)"],
+                ["对象", "全量历元", "持续异常剔除", "短时异常剔除", "保留率(%)", "Mean全量(m)", "Mean剔除(m)", "RMSE全量(m)", "RMSE剔除(m)", "P95全量(m)", "P95剔除(m)", "Max剔除(m)"],
                 anomaly_sensitivity_rows(anomaly_sensitivity_summary),
             ),
             "",
@@ -2381,7 +2384,7 @@ def build_report(
             "",
             "## 7. moving base RTK 基线验证结果",
             table(
-                ["对象", "统计口径", "历元数", "水平基线向量残差Mean(m)", "水平基线向量残差RMSE(m)", "水平基线向量残差P95(m)", "E均值(m)", "N均值(m)", "E-RMSE(m)", "N-RMSE(m)", "长度偏差Mean(m)", "Fix率", "Float率"],
+                ["对象", "统计口径", "历元数", "向量残差Mean(m)", "向量残差RMSE(m)", "向量残差P95(m)", "E均值(m)", "N均值(m)", "E-RMSE(m)", "N-RMSE(m)", "长度偏差Mean(m)", "Fix率", "Float率"],
                 baseline_integrated_rows(b1, bf1, b2, bf2, en_residual_summary),
             ),
             "",
@@ -2536,8 +2539,8 @@ def key_anomaly_rows(anomaly_detail):
                 f3(row["持续时间_s"]),
                 f3(row["距离均值_m"]),
                 f3(row["距离Max_m"]),
-                "d_perp > 5 m；相邻超限间隔 <= 3 s 合并；合并后持续时间 "
-                + ("> 10 s" if row["异常类型"] == "持续异常段" else "<= 10 s"),
+                "d_perp>5m；间隔≤3s合并；时长"
+                + (">10s" if row["异常类型"] == "持续异常段" else "≤10s"),
             ]
         )
     return rows
@@ -2606,6 +2609,13 @@ def anomaly_sensitivity_improvement_rows(anomaly_sensitivity_summary):
 
 def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
     document = Document()
+    portrait_section = document.sections[0]
+    portrait_width = portrait_section.page_width
+    portrait_height = portrait_section.page_height
+    portrait_left = portrait_section.left_margin
+    portrait_right = portrait_section.right_margin
+    portrait_top = portrait_section.top_margin
+    portrait_bottom = portrait_section.bottom_margin
     base_dir = markdown_path.parent
     lines = markdown_path.read_text(encoding="utf-8").splitlines()
     i = 0
@@ -2637,12 +2647,34 @@ def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
                 table_lines.append(lines[i])
                 i += 1
             table_number += 1
+            column_count = len(parse_markdown_table_row(table_lines[0]))
+            wide_table = column_count >= 10 or (
+                column_count == 9 and len(table_lines) >= 9
+            )
+            if wide_table:
+                landscape_section = document.add_section(WD_SECTION.NEW_PAGE)
+                landscape_section.orientation = WD_ORIENT.LANDSCAPE
+                landscape_section.page_width = portrait_height
+                landscape_section.page_height = portrait_width
+                landscape_section.left_margin = Inches(0.45)
+                landscape_section.right_margin = Inches(0.45)
+                landscape_section.top_margin = Inches(0.55)
+                landscape_section.bottom_margin = Inches(0.55)
             add_markdown_table(
                 document,
                 table_lines,
                 table_number=table_number,
                 first_line_number=first_line_number,
             )
+            if wide_table:
+                restored_section = document.add_section(WD_SECTION.NEW_PAGE)
+                restored_section.orientation = WD_ORIENT.PORTRAIT
+                restored_section.page_width = portrait_width
+                restored_section.page_height = portrait_height
+                restored_section.left_margin = portrait_left
+                restored_section.right_margin = portrait_right
+                restored_section.top_margin = portrait_top
+                restored_section.bottom_margin = portrait_bottom
             continue
         else:
             document.add_paragraph(stripped)
@@ -2842,9 +2874,28 @@ def add_markdown_table(
         return
     table_obj = document.add_table(rows=len(rows), cols=len(rows[0]))
     table_obj.style = "Table Grid"
+    table_obj.autofit = True
+    font_size = Pt(8 if len(rows[0]) >= 9 else 10)
     for i, row in enumerate(rows):
+        table_row = table_obj.rows[i]
+        row_properties = table_row._tr.get_or_add_trPr()
+        if i == 0:
+            repeat_header = OxmlElement("w:tblHeader")
+            repeat_header.set(qn("w:val"), "true")
+            row_properties.append(repeat_header)
+        cant_split = OxmlElement("w:cantSplit")
+        cant_split.set(qn("w:val"), "true")
+        row_properties.append(cant_split)
         for j, cell in enumerate(row):
-            table_obj.cell(i, j).text = cell
+            target_cell = table_obj.cell(i, j)
+            target_cell.text = cell
+            for paragraph in target_cell.paragraphs:
+                paragraph.paragraph_format.space_after = Pt(0)
+                paragraph.paragraph_format.line_spacing = 1
+                for run in paragraph.runs:
+                    run.font.size = font_size
+                    if i == 0:
+                        run.bold = True
     document.add_paragraph("")
 
 
