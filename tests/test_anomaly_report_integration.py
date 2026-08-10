@@ -75,6 +75,20 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertIn("build_official_mileage_detail", mileage)
         self.assertNotIn("project_to_loop(", mileage)
 
+    def test_report_text_declares_utm_and_official_station_without_legacy_terms(self):
+        source = self.source
+        report_source = source[
+            source.index("def build_report(") : source.index("def lap_rows(")
+        ]
+
+        self.assertIn("EPSG:32650", report_source)
+        self.assertIn("第 5 列正式累计里程", report_source)
+        self.assertIn("垂直轨道方向误差", report_source)
+        self.assertIn("公式（6）：S_match", report_source)
+        self.assertNotIn("垂直股道距离", report_source)
+        self.assertNotIn("局部东-北坐标系", report_source)
+        self.assertNotIn("长度约 8352.675 m", report_source)
+
     def test_report_section_order_and_terms_match_anomaly_revision(self):
         source = self.source
         expected_sections = [

@@ -98,6 +98,11 @@ class FinalReportArtifactValidationTests(unittest.TestCase):
             "短时异常段和持续异常段由统一规则动态识别。",
             "发现样本与独立验证统计均已给出。",
             "## 4. 方法与数学模型",
+            "采用 EPSG:32650 进行 UTM 平面坐标转换。",
+            "线路位置只取第 5 列正式累计里程。",
+            "误差正式名称为垂直轨道方向误差。",
+            "公式（6）：S_match = S_A + t(S_B - S_A)。",
+            "口径切换核查已完成。",
             "Doppler 速度的基本观测方程。",
             "公式（13）：u^T v_r - b_dot_r = u^T v_s + lambda D - b_dot_s。",
             "公式（14）：v_Doppler = sqrt(v_E^2 + v_N^2)。",
@@ -146,6 +151,17 @@ class FinalReportArtifactValidationTests(unittest.TestCase):
             self._write_figure(image_paths[0], 99)
 
             with self.assertRaisesRegex(ValueError, "内容不一致"):
+                self.report.validate_final_report_artifacts(markdown, docx)
+
+    def test_validator_rejects_legacy_map_matching_method_terms(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            markdown, _, _ = self._build_fixture(Path(temp_dir))
+            with markdown.open("a", encoding="utf-8") as stream:
+                stream.write("垂直股道距离\n")
+            docx = markdown.with_suffix(".docx")
+            self.report.markdown_to_docx(markdown, docx)
+
+            with self.assertRaisesRegex(ValueError, "旧本次方法术语"):
                 self.report.validate_final_report_artifacts(markdown, docx)
 
 
