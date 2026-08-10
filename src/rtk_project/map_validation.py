@@ -580,18 +580,29 @@ def validate_horizontal_baseline_against_map(
 
     solved_baseline = baseline[["e", "n", "u", "Q", "ns"]].copy()
     solved_baseline = solved_baseline.rename(columns={"e": "solved_e_m", "n": "solved_n_m", "u": "solved_u_m"})
-    base_reference = base_matched[["proj_lon", "proj_lat", "distance_m", "map_piece"]].rename(
+    utm_columns = {"proj_utm_e_m", "proj_utm_n_m"}
+    utm_reference = utm_columns.issubset(base_matched.columns) and utm_columns.issubset(
+        rover_matched.columns
+    )
+    reference_columns = ["proj_lon", "proj_lat", "distance_m", "map_piece"]
+    if utm_reference:
+        reference_columns.extend(["proj_utm_e_m", "proj_utm_n_m"])
+    base_reference = base_matched[reference_columns].rename(
         columns={
             "proj_lon": "base_ref_lon",
             "proj_lat": "base_ref_lat",
+            "proj_utm_e_m": "base_ref_utm_e_m",
+            "proj_utm_n_m": "base_ref_utm_n_m",
             "distance_m": "base_map_distance_m",
             "map_piece": "base_map_piece",
         }
     )
-    rover_reference = rover_matched[["proj_lon", "proj_lat", "distance_m", "map_piece"]].rename(
+    rover_reference = rover_matched[reference_columns].rename(
         columns={
             "proj_lon": "rover_ref_lon",
             "proj_lat": "rover_ref_lat",
+            "proj_utm_e_m": "rover_ref_utm_e_m",
+            "proj_utm_n_m": "rover_ref_utm_n_m",
             "distance_m": "rover_map_distance_m",
             "map_piece": "rover_map_piece",
         }
@@ -601,19 +612,27 @@ def validate_horizontal_baseline_against_map(
     if aligned_epochs.empty:
         raise ValueError(f"no aligned epochs for map-constrained baseline validation: {label}")
 
-    zero_heights = np.zeros(len(aligned_epochs), dtype=float)
-    ref_east_m, ref_north_m, ref_up_m = llh_to_enu_delta(
-        aligned_epochs["base_ref_lat"].to_numpy(),
-        aligned_epochs["base_ref_lon"].to_numpy(),
-        zero_heights,
-        aligned_epochs["rover_ref_lat"].to_numpy(),
-        aligned_epochs["rover_ref_lon"].to_numpy(),
-        zero_heights,
-    )
-
-    aligned_epochs["ref_e_m"] = ref_east_m
-    aligned_epochs["ref_n_m"] = ref_north_m
-    aligned_epochs["ref_u_m"] = ref_up_m
+    if utm_reference:
+        aligned_epochs["ref_e_m"] = (
+            aligned_epochs["rover_ref_utm_e_m"] - aligned_epochs["base_ref_utm_e_m"]
+        )
+        aligned_epochs["ref_n_m"] = (
+            aligned_epochs["rover_ref_utm_n_m"] - aligned_epochs["base_ref_utm_n_m"]
+        )
+        aligned_epochs["ref_u_m"] = 0.0
+    else:
+        zero_heights = np.zeros(len(aligned_epochs), dtype=float)
+        ref_east_m, ref_north_m, ref_up_m = llh_to_enu_delta(
+            aligned_epochs["base_ref_lat"].to_numpy(),
+            aligned_epochs["base_ref_lon"].to_numpy(),
+            zero_heights,
+            aligned_epochs["rover_ref_lat"].to_numpy(),
+            aligned_epochs["rover_ref_lon"].to_numpy(),
+            zero_heights,
+        )
+        aligned_epochs["ref_e_m"] = ref_east_m
+        aligned_epochs["ref_n_m"] = ref_north_m
+        aligned_epochs["ref_u_m"] = ref_up_m
     aligned_epochs["delta_e_m"] = aligned_epochs["solved_e_m"] - aligned_epochs["ref_e_m"]
     aligned_epochs["delta_n_m"] = aligned_epochs["solved_n_m"] - aligned_epochs["ref_n_m"]
     aligned_epochs["horizontal_vector_error_m"] = np.hypot(aligned_epochs["delta_e_m"], aligned_epochs["delta_n_m"])

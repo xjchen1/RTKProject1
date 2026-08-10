@@ -18,10 +18,47 @@ from rtk_project.map_validation import (
     load_llh_solution,
     match_trajectory_to_map,
     summarize_map_errors,
+    validate_horizontal_baseline_against_map,
 )
 
 
 class MapValidationTests(unittest.TestCase):
+    def test_baseline_validation_uses_projected_utm_coordinates_when_available(self):
+        index = pd.to_datetime(["2026-04-16 07:11:31"])
+        baseline = pd.DataFrame(
+            {"e": [3.5], "n": [4.5], "u": [0.0], "Q": [1], "ns": [12]},
+            index=index,
+        )
+        base = pd.DataFrame(
+            {
+                "proj_lon": [117.0],
+                "proj_lat": [40.0],
+                "proj_utm_e_m": [500000.0],
+                "proj_utm_n_m": [4400000.0],
+                "distance_m": [1.0],
+                "map_piece": ["track"],
+            },
+            index=index,
+        )
+        rover = pd.DataFrame(
+            {
+                "proj_lon": [117.0],
+                "proj_lat": [40.0],
+                "proj_utm_e_m": [500003.0],
+                "proj_utm_n_m": [4400004.0],
+                "distance_m": [2.0],
+                "map_piece": ["track"],
+            },
+            index=index,
+        )
+
+        result = validate_horizontal_baseline_against_map("test", baseline, base, rover)
+
+        self.assertEqual(float(result.iloc[0]["ref_e_m"]), 3.0)
+        self.assertEqual(float(result.iloc[0]["ref_n_m"]), 4.0)
+        self.assertEqual(float(result.iloc[0]["delta_e_m"]), 0.5)
+        self.assertEqual(float(result.iloc[0]["delta_n_m"]), 0.5)
+
     def test_map_matching_projects_to_nearest_segment(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             map_dir = Path(temp_dir)
