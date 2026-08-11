@@ -1048,6 +1048,32 @@ class MarkdownDocxContractTests(unittest.TestCase):
         self.assertIn("第3行", message)
         self.assertIn("images/missing.png", message)
 
+    def test_markdown_to_docx_keeps_template_style_but_removes_old_body(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            template = root / "template.docx"
+            source = self.report.Document()
+            source.styles["Normal"].font.name = "SimSun"
+            source.sections[0].left_margin = self.report.Inches(1.25)
+            source.add_paragraph("必须被清除的旧正文")
+            source.save(template)
+            markdown = root / "report.md"
+            markdown.write_text("# 新标题\n\n新正文\n", encoding="utf-8")
+            output = root / "output.docx"
+
+            self.report.markdown_to_docx(
+                markdown,
+                output,
+                template_path=template,
+            )
+            result = self.report.Document(output)
+
+        body = "\n".join(paragraph.text for paragraph in result.paragraphs)
+        self.assertEqual(result.styles["Normal"].font.name, "SimSun")
+        self.assertEqual(result.sections[0].left_margin, self.report.Inches(1.25))
+        self.assertNotIn("必须被清除的旧正文", body)
+        self.assertIn("新正文", body)
+
     def test_markdown_table_rejects_inconsistent_column_count_with_context(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

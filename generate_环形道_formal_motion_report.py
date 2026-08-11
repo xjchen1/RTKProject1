@@ -20,6 +20,7 @@ from hashlib import sha256
 from io import BytesIO
 from itertools import repeat
 from pathlib import Path
+from typing import Optional
 from zipfile import BadZipFile, ZipFile
 
 import matplotlib.dates as mdates
@@ -31,6 +32,7 @@ from docx import Document
 from docx.enum.section import WD_ORIENT, WD_SECTION
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Inches, Pt
 from PIL import Image, UnidentifiedImageError
 
@@ -408,7 +410,7 @@ def main() -> int:
         intervals_by_vehicle,
     )
     REPORT_MD.write_text(report, encoding="utf-8")
-    markdown_to_docx(REPORT_MD, REPORT_DOCX)
+    markdown_to_docx(REPORT_MD, REPORT_DOCX, template_path=USER_REPORT_TEMPLATE)
     validate_final_report_artifacts(REPORT_MD, REPORT_DOCX)
     return 0
 
@@ -2661,8 +2663,26 @@ def anomaly_sensitivity_improvement_rows(anomaly_sensitivity_summary):
     return rows
 
 
-def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
-    document = Document()
+def clear_template_body(document: Document) -> None:
+    """Remove template body content while preserving styles and final section setup."""
+    body = document._element.body
+    section_properties = body.sectPr
+    for child in list(body):
+        if child is not section_properties:
+            body.remove(child)
+    for relationship_id, relationship in list(document.part.rels.items()):
+        if relationship.reltype == RT.IMAGE:
+            document.part.drop_rel(relationship_id)
+
+
+def markdown_to_docx(
+    markdown_path: Path,
+    docx_path: Path,
+    template_path: Optional[Path] = None,
+) -> None:
+    document = Document(template_path) if template_path else Document()
+    if template_path:
+        clear_template_body(document)
     portrait_section = document.sections[0]
     portrait_width = portrait_section.page_width
     portrait_height = portrait_section.page_height
