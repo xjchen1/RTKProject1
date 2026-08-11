@@ -124,6 +124,28 @@ ORDERED_PIECES = (
     "1zT3合并总(无属性版)_pos_Pieces.txt",
     "new_2Z-T1-合并终(无属性版)_pos2_Pieces.txt",
 )
+SOURCE_TEMPLATE_FIGURES = {
+    "overview": (
+        "word/media/image2.jpg",
+        "电子地图与三车轨迹_GoogleEarth总览.jpg",
+        "0610ba24dcdedcb1ce7cface75d00268d4111110c6c6072a81d46fc12c6ce08e",
+    ),
+    "main_filtered": (
+        "word/media/image14.png",
+        "主站_剔除异常后_GoogleEarth.png",
+        "bd7f95b0b380979055cfdf81478c9220a9e3d104975c4c579f5c296d847d90e9",
+    ),
+    "rover1_filtered": (
+        "word/media/image16.png",
+        "从站1_剔除异常后_GoogleEarth.png",
+        "07a8ab114c5e33fa2f6f30fa7c662fae5ee75189213802bc80577e704f61626a",
+    ),
+    "rover2_filtered": (
+        "word/media/image18.png",
+        "从站2_剔除异常后_GoogleEarth.png",
+        "b20969d9ab164f4fb406f3b262bd2e3e78db05e42f2ca2111265b86e7df8dfff",
+    ),
+}
 
 PERSISTENT_COLORS = {
     "主站": "#d62728",
@@ -206,6 +228,31 @@ COORDINATE_PASS_DIAGNOSTIC_COLUMNS = [
     "定位解Q分布",
     "定位解质量统计口径",
 ]
+
+
+def extract_source_template_figures(
+    template_path: Path,
+    output_dir: Path,
+) -> dict[str, Path]:
+    """Extract the four approved Google Earth figures from the locked template."""
+    actual_template_hash = sha256(template_path.read_bytes()).hexdigest()
+    if actual_template_hash != USER_REPORT_TEMPLATE_SHA256:
+        raise ValueError(f"用户报告母版SHA256不一致: {actual_template_hash}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    extracted = {}
+    with ZipFile(template_path) as archive:
+        for key, (member, filename, expected_hash) in SOURCE_TEMPLATE_FIGURES.items():
+            blob = archive.read(member)
+            actual_hash = sha256(blob).hexdigest()
+            if actual_hash != expected_hash:
+                raise ValueError(
+                    f"母版图片{member}哈希不一致: {actual_hash}"
+                )
+            target = output_dir / filename
+            target.write_bytes(blob)
+            extracted[key] = target
+    return extracted
 
 
 def prepare_doppler_artifacts() -> None:

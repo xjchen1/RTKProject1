@@ -133,6 +133,26 @@ class FinalReportArtifactValidationTests(unittest.TestCase):
         self.report.markdown_to_docx(markdown, docx)
         return markdown, docx, image_paths
 
+    def test_extract_source_template_figures_checks_template_and_four_images(self):
+        expected_hashes = {
+            "overview": "0610ba24dcdedcb1ce7cface75d00268d4111110c6c6072a81d46fc12c6ce08e",
+            "main_filtered": "bd7f95b0b380979055cfdf81478c9220a9e3d104975c4c579f5c296d847d90e9",
+            "rover1_filtered": "07a8ab114c5e33fa2f6f30fa7c662fae5ee75189213802bc80577e704f61626a",
+            "rover2_filtered": "b20969d9ab164f4fb406f3b262bd2e3e78db05e42f2ca2111265b86e7df8dfff",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result = self.report.extract_source_template_figures(
+                self.report.USER_REPORT_TEMPLATE,
+                Path(temp_dir),
+            )
+            hashes = {
+                key: self.report.sha256(path.read_bytes()).hexdigest()
+                for key, path in result.items()
+            }
+
+        self.assertEqual(set(result), set(expected_hashes))
+        self.assertEqual(hashes, expected_hashes)
+
     def test_validator_checks_titles_terms_dynamic_evidence_tables_figures_and_package(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             markdown, docx, _ = self._build_fixture(Path(temp_dir))
