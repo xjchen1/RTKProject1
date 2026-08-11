@@ -89,6 +89,28 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         self.assertNotIn("局部东-北坐标系", report_source)
         self.assertNotIn("长度约 8352.675 m", report_source)
 
+    def test_report_uses_user_explanation_order_and_four_google_earth_figures(self):
+        report_source = self.source[
+            self.source.index("def build_report(") : self.source.index("def lap_rows(")
+        ]
+
+        for phrase in (
+            "为什么采用这个统计口径",
+            "图表怎么看",
+            "结果说明",
+            "需要注意的是",
+        ):
+            self.assertIn(phrase, report_source)
+        for filename in (
+            "电子地图与三车轨迹_GoogleEarth总览.jpg",
+            "主站_剔除异常后_GoogleEarth.png",
+            "从站1_剔除异常后_GoogleEarth.png",
+            "从站2_剔除异常后_GoogleEarth.png",
+        ):
+            self.assertIn(filename, report_source)
+        self.assertNotIn("三车投影后速度共同中值识别", report_source)
+        self.assertNotIn("重点核查", report_source)
+
     def test_report_section_order_and_terms_match_anomaly_revision(self):
         source = self.source
         expected_sections = [
@@ -272,6 +294,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
             formal_fig_dir = output_root / "figures" / "formal_motion_baseline_validation"
             formal_map_fig_dir = output_root / "figures" / "formal_motion_map_validation"
             map_validation_fig_dir = output_root / "figures" / "map_validation"
+            source_template_fig_dir = report_root / "source_template_figures"
             report_md = report_root / "report.md"
             report_docx = report_root / "report.docx"
             with (
@@ -283,6 +306,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
                 patch.object(report, "FORMAL_FIG_DIR", formal_fig_dir),
                 patch.object(report, "MAP_VALIDATION_DIR", map_validation_dir),
                 patch.object(report, "MAP_VALIDATION_FIG_DIR", map_validation_fig_dir),
+                patch.object(report, "SOURCE_TEMPLATE_FIG_DIR", source_template_fig_dir),
                 patch.object(report, "REPORT_MD", report_md),
                 patch.object(report, "REPORT_DOCX", report_docx),
                 patch.object(report, "markdown_to_docx"),
@@ -347,7 +371,7 @@ class AnomalyReportIntegrationTests(unittest.TestCase):
         ):
             self.assertIn(relative_path, markdown)
         self.assertNotIn("重点" + "核查段", markdown)
-        self.assertEqual(sum(line.startswith("![") for line in markdown.splitlines()), 18)
+        self.assertEqual(sum(line.startswith("![") for line in markdown.splitlines()), 22)
         self.assertEqual(sum(line.startswith("| ---") for line in markdown.splitlines()), 10)
 
     def test_persistent_highlights_are_derived_from_supplied_intervals(self):

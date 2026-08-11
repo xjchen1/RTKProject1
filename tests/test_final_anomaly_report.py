@@ -96,13 +96,13 @@ class FinalReportArtifactValidationTests(unittest.TestCase):
 
     def _build_fixture(self, root: Path, *, references=None, small_index=None):
         image_paths = []
-        for index in range(18):
+        for index in range(22):
             image_path = root / f"figure-{index}.png"
             size = (1, 1) if index == small_index else (640, 360)
             self._write_figure(image_path, index, size=size)
             image_paths.append(image_path)
         if references is None:
-            references = list(range(18))
+            references = list(range(22))
 
         lines = [
             "# 环形道正式运动段电子地图匹配实验报告",
@@ -160,14 +160,14 @@ class FinalReportArtifactValidationTests(unittest.TestCase):
             result = self.report.validate_final_report_artifacts(markdown, docx)
 
         self.assertEqual(result["表格数"], 10)
-        self.assertEqual(result["图片数"], 18)
-        self.assertEqual(result["图片关系数"], 18)
+        self.assertEqual(result["图片数"], 22)
+        self.assertEqual(result["图片关系数"], 22)
         self.assertTrue(result["DOCX包完整"])
 
     def test_validator_rejects_repeated_source_figure(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             markdown, docx, _ = self._build_fixture(
-                Path(temp_dir), references=[*range(17), 0]
+                Path(temp_dir), references=[*range(21), 0]
             )
 
             with self.assertRaisesRegex(ValueError, "重复"):

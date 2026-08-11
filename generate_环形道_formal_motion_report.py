@@ -283,6 +283,10 @@ def prepare_doppler_artifacts() -> None:
 
 def main() -> int:
     configure_matplotlib()
+    extract_source_template_figures(
+        USER_REPORT_TEMPLATE,
+        SOURCE_TEMPLATE_FIG_DIR,
+    )
     ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
     FORMAL_MAP_DIR.mkdir(parents=True, exist_ok=True)
     FORMAL_BASELINE_DIR.mkdir(parents=True, exist_ok=True)
@@ -2255,13 +2259,19 @@ def build_report(
                 ],
             ),
             "",
-            "正式分析时段由速度时间序列和静止准备段共同确定。准备段只用于说明运动起点的判定依据，不参与地图匹配误差和基线误差统计。这样可以避免车辆尚未进入正式运动时的静止历元影响运动段评价。",
+            "为什么采用这个统计口径：正式分析时段由速度时间序列和静止准备段共同确定。准备段只用于说明运动起点的判定依据，不参与地图匹配误差和基线误差统计。这样可以避免车辆尚未进入正式运动时的静止历元影响运动段评价。",
             "",
-            "下图把准备段、正式分析时段和沿线相对位置零点放在同一张图中。上半部分分别展示主站、从站1和从站2的 GPS L1 Doppler 速度 5 历元滑动中值，用于说明各车从静止进入正式运动的时间边界；下半部分在固定轨道中心线上标出共同零点位置。",
+            "图表怎么看：下图把准备段、正式分析时段和沿线相对位置零点放在同一张图中。上半部分分别展示主站、从站1和从站2的 GPS L1 Doppler 速度 5 历元滑动中值，各车速度独立计算和展示；下半部分在固定轨道中心线上标出共同零点位置。",
             "",
             "![实验时段划分与沿线相对位置零点](utm_formal/figures/speed/环形道_实验时段划分与沿线相对位置零点_三车Doppler速度.png)",
             "",
-            f"图表结论：三车在 {PREP_START} 至 {PREP_END} 处于共同静止准备段，{START} 后进入正式运动过程；正式统计从准备段结束后开始，能够避免静止历元影响运动段地图匹配和基线验证结果。该速度图只表达时段和速度，不叠加异常色带；持续异常段只在后续诊断图中标记。",
+            f"结果说明：三车在 {PREP_START} 至 {PREP_END} 处于共同静止准备段，{START} 后进入正式运动过程；正式统计从准备段结束后开始，能够避免静止历元影响运动段地图匹配和基线验证结果。",
+            "",
+            "需要注意的是：该速度图只表达时段和各车速度，不用三车共同中值替代单车结果，也不叠加异常色带；持续异常段只在后续诊断图中标记。",
+            "",
+            "![电子地图与三车轨迹Google Earth总览](utm_formal/source_template_figures/电子地图与三车轨迹_GoogleEarth总览.jpg)",
+            "",
+            "Google Earth 总览用于把固定轨道中心线、三车运行轨迹及周边建筑和植被放在同一卫星影像中观察。它提供空间环境背景，不参与数值计算；地图匹配误差仍以 EPSG:32650 UTM 投影结果为准。",
             "",
             "数据质量核查在正式统计前完成。本文分别保留全量轨迹、RINEX 原始观测、未按 Q 状态过滤的定位解和 moving-base 基线，以便在统一正式时段内核对地图匹配结果和数据链路连续性。",
             "",
@@ -2406,13 +2416,25 @@ def build_report(
             "",
             f"图表结论：主站剔除后地图匹配 Max 降至 {f3(f_main['剔除后Max_m'])} m，距离残差尾部明显收敛，说明主站全量统计中的大残差主要由少量异常时段贡献。",
             "",
+            "![主站剔除异常后Google Earth轨迹](utm_formal/source_template_figures/主站_剔除异常后_GoogleEarth.png)",
+            "",
+            "卫星影像补充展示主站剔除异常后的轨迹在实际场景中的位置；颜色用于与原稿图件保持一致，统计结论仍以上一幅 UTM 地图匹配图和表格为准。",
+            "",
             "![从站1剔除后地图匹配](utm_formal/figures/map_validation/从站1_正式运动段_剔除后_map_validation.png)",
             "",
             f"图表结论：从站1剔除后 RMSE 为 {f3(f_rover1['剔除后RMSE_m'])} m、P95 为 {f3(f_rover1['剔除后P95_m'])} m，较全量改善幅度相对较小，符合其无持续异常段、主要受短时异常影响的特征。",
             "",
+            "![从站1剔除异常后Google Earth轨迹](utm_formal/source_template_figures/从站1_剔除异常后_GoogleEarth.png)",
+            "",
+            "卫星影像补充展示从站1剔除异常后的轨迹与周边环境关系；该图用于空间阅读，不替代垂直轨道方向误差统计。",
+            "",
             "![从站2剔除后地图匹配](utm_formal/figures/map_validation/从站2_正式运动段_剔除后_map_validation.png)",
             "",
             f"图表结论：从站2剔除后 Max 降至 {f3(f_rover2['剔除后Max_m'])} m，P95 降至 {f3(f_rover2['剔除后P95_m'])} m，说明剔除规则有效压低尾部异常；但正式判断仍需同时保留全量结果和剔除后敏感性结果。",
+            "",
+            "![从站2剔除异常后Google Earth轨迹](utm_formal/source_template_figures/从站2_剔除异常后_GoogleEarth.png)",
+            "",
+            "卫星影像补充展示从站2剔除异常后的轨迹与周边环境关系；图中的空间观感用于辅助解释，数值评价仍以 UTM 统计为准。",
             "",
             "## 6. 速度特征与速度档划分",
             "速度分析用于确定车辆由共同静止准备段进入正式运动过程的时刻，并核对实验设计中的 30 km/h、50 km/h 和 80 km/h 三个速度阶段。本文同时给出 GNSS Doppler 速度和位置差分速度：Doppler 速度由 RINEX 中 GPS L1 载波多普勒观测解算，主要用于判断车辆速度平台；位置差分速度由相邻轨迹点水平位移除以时间间隔得到，容易放大 1 Hz 位置噪声，主要作为异常核查线索。固定轨道中心线投影后速度由第 5 列正式累计里程展开后的沿线里程差除以时间间隔得到，用于判断车辆沿轨道方向的速度变化。",
@@ -2854,7 +2876,7 @@ def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dic
         for line in markdown.splitlines()
         if line.strip().startswith("![") and "](" in line and line.strip().endswith(")")
     )
-    if markdown_table_count != 10 or markdown_image_count != 18:
+    if markdown_table_count != 10 or markdown_image_count != 22:
         raise ValueError(
             f"Markdown结构数量错误: 表格={markdown_table_count}, 图片={markdown_image_count}"
         )
@@ -2876,7 +2898,7 @@ def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dic
     docx_formula = docx_text.index("公式（13）：")
     if not docx_section_three < docx_section_four < docx_formula:
         raise ValueError("DOCX章节或 Doppler 公式顺序错误")
-    if len(document.tables) != 10 or len(document.inline_shapes) != 18:
+    if len(document.tables) != 10 or len(document.inline_shapes) != 22:
         raise ValueError(
             f"DOCX结构数量错误: 表格={len(document.tables)}, 图片={len(document.inline_shapes)}"
         )
@@ -2892,7 +2914,7 @@ def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dic
         for position, path in enumerate(source_paths, start=1)
     ]
     if len(set(source_hashes)) != len(source_hashes):
-        raise ValueError("Markdown的18张源图存在重复内容")
+        raise ValueError("Markdown的22张源图存在重复内容")
 
     resolved_image_relationships = 0
     for position, (shape, source_hash) in enumerate(
