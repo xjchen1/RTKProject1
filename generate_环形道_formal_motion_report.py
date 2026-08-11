@@ -102,6 +102,13 @@ REPLICATION_ROLE = "重复验证样本"
 
 REPORT_ROOT = ROOT / "outputs" / "环形道" / "reports"
 UTM_FORMAL_ROOT = REPORT_ROOT / "utm_formal"
+USER_REPORT_TEMPLATE = Path(
+    "/Users/chenxingjian/Downloads/环形道正式运动段电子地图匹配实验报告.docx"
+)
+USER_REPORT_TEMPLATE_SHA256 = (
+    "e0c6592f03a3971e85491bcf79b76e81d8baaeb3f2bb2a49ece9717765fea10d"
+)
+SOURCE_TEMPLATE_FIG_DIR = UTM_FORMAL_ROOT / "source_template_figures"
 ANOMALY_REPORT_DIR = UTM_FORMAL_ROOT / "anomaly_analysis"
 FORMAL_MAP_DIR = UTM_FORMAL_ROOT / "map_validation"
 FORMAL_BASELINE_DIR = UTM_FORMAL_ROOT / "baseline_validation"
@@ -111,8 +118,8 @@ MAP_VALIDATION_DIR = UTM_FORMAL_ROOT / "speed"
 MAP_VALIDATION_FIG_DIR = UTM_FORMAL_ROOT / "figures" / "speed"
 LEGACY_DOPPLER_DIR = REPORT_ROOT / "map_validation"
 LEGACY_DOPPLER_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "map_validation"
-REPORT_MD = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.md"
-REPORT_DOCX = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.docx"
+REPORT_MD = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_UTM正式里程综合修订版.md"
+REPORT_DOCX = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_UTM正式里程综合修订版.docx"
 ORDERED_PIECES = (
     "1zT3合并总(无属性版)_pos_Pieces.txt",
     "new_2Z-T1-合并终(无属性版)_pos2_Pieces.txt",

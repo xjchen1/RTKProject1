@@ -6,8 +6,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 
-EXPECTED_MD_NAME = "环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.md"
-EXPECTED_DOCX_NAME = "环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.docx"
+EXPECTED_MD_NAME = "环形道正式运动段电子地图匹配实验报告_UTM正式里程综合修订版.md"
+EXPECTED_DOCX_NAME = "环形道正式运动段电子地图匹配实验报告_UTM正式里程综合修订版.docx"
 LEGACY_FINALIZE_NAME = "环形道正式运动段电子地图匹配实验报告_Doppler速度修订_legacy_finalize.docx"
 
 
@@ -51,6 +51,21 @@ class FinalReportOutputContractTests(unittest.TestCase):
             self.report.MAP_VALIDATION_FIG_DIR,
         ):
             self.assertTrue(path.is_relative_to(self.report.UTM_FORMAL_ROOT))
+
+    def test_user_template_is_external_read_only_input_with_locked_hash(self):
+        self.assertEqual(
+            self.report.USER_REPORT_TEMPLATE,
+            Path("/Users/chenxingjian/Downloads/环形道正式运动段电子地图匹配实验报告.docx"),
+        )
+        self.assertEqual(
+            self.report.USER_REPORT_TEMPLATE_SHA256,
+            "e0c6592f03a3971e85491bcf79b76e81d8baaeb3f2bb2a49ece9717765fea10d",
+        )
+        self.assertNotEqual(self.report.REPORT_DOCX, self.report.USER_REPORT_TEMPLATE)
+        self.assertEqual(
+            self.report.SOURCE_TEMPLATE_FIG_DIR,
+            self.report.UTM_FORMAL_ROOT / "source_template_figures",
+        )
 
 
 class FinalReportArtifactValidationTests(unittest.TestCase):
