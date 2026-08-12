@@ -1,13 +1,29 @@
 # -*- coding: utf-8 -*-
-"""Generate the formal circular-track electronic-map matching report.
+"""生成“环形道正式运动段电子地图匹配实验报告”。
+
+这是当前正式报告的总入口，数据流如下：
+原始 LLH / moving-base 基线 / RINEX / 锁定的 Word 母版
+→ 三车轨迹与固定 UTM 中心线
+→ 地图匹配、异常与连续性、速度与圈次、基线与里程差统计
+→ CSV 和 PNG
+→ Markdown 正文
+→ 套用母版生成 DOCX
+→ 校验章节、表格、图片和 DOCX 包完整性。
+
+维护提示：
+- 常改输入输出位置时，优先看本文件顶部的路径常量。
+- `START`、`END`、`ORDERED_PIECES`、EPSG:32650、异常阈值以及母版 SHA256
+  都属于本次正式报告的锁定统计口径；改动后应重新审查报告结论，不能只重跑脚本。
+- `main()` 只负责按顺序编排各阶段；具体计算应继续放在对应的 ``build_*``、
+  ``compute_*`` 或 ``plot_*`` 函数中，便于单独测试和复用。
 
 关键算法索引：
 1. 固定轨道中心线：由指定的两个电子地图片段构成闭合主环线。
-2. 轨迹融合：主站 single LLH 轨迹 + moving base RTK ENU 基线 -> 两个从站 LLH 轨迹。
-3. 地图匹配：`match_trajectory_to_utm_track()` 在 EPSG:32650 中将三车轨迹投影到固定轨道中心线最近线段。
-4. 轨道连续性剔除：区分持续异常段和短时异常段，比较全部异常段剔除前后的误差变化。
-5. 沿线相对位置差：展开电子地图第5列正式累计里程后相减。
-6. 速度与速度档：相邻水平位移 / 历元时间差，并用三车投影后速度共同中值识别 30/50/80 km/h 速度档边界。
+2. 轨迹融合：主站 single LLH 轨迹 + moving base RTK ENU 基线 → 两个从站 LLH 轨迹。
+3. 地图匹配：`match_trajectory_to_utm_track()` 在 EPSG:32650 中把三车轨迹投影到最近的中心线有限线段。
+4. 轨道连续性剔除：区分持续异常段和短时异常段，比较剔除全部异常段前后的误差变化。
+5. 沿线相对位置差：展开电子地图第 5 列正式累计里程后相减。
+6. 速度与速度档：相邻水平位移除以历元时间差，并用三车投影速度共同中值识别 30/50/80 km/h 档位边界。
 """
 
 import math
@@ -82,12 +98,16 @@ from generate_环形道_single_base_report import build_main_loop  # noqa: E402
 from compute_环形道_doppler_velocity import OBS_FILES  # noqa: E402
 
 
+# ── 正式统计口径：通常不要单独修改其中一个时间点 ──────────────────────────
+# FULL_START 包含准备段；START~END 才进入正式误差统计；PREP_* 标识共同静止段。
 START = "2026-04-16 07:11:31"
 END = "2026-04-16 07:45:00"
 FULL_START = "2026-04-16 07:00:00"
 PREP_START = "2026-04-16 07:10:21"
 PREP_END = "2026-04-16 07:11:21"
 
+# ── 常用调整区：本地输入与输出位置 ────────────────────────────────────────
+# 更换数据批次时先核对这组路径；生成文件统一写入 outputs，不会回写原始数据。
 MAP_DIR = ROOT / "data" / "环形道" / "环形道电子地图"
 RESULT_DIR = ROOT / "outputs" / "环形道" / "results"
 BASE_SINGLE_POS = RESULT_DIR / "rtk_absolute" / "主站_RTK绝对轨迹.pos"
@@ -95,15 +115,17 @@ BASELINE_1 = RESULT_DIR / "主站_从站1_全程_0700_0745_ON.dat"
 BASELINE_2 = RESULT_DIR / "主站_从站2_全程_0700_0745_ON.dat"
 OCCLUSION_KML = ROOT / "outputs/环形道/kml/diagnostics/截图坐标段_电子地图匹配.kml"
 OCCLUSION_PLACEMARK = "截图原始坐标段_主站实际轨迹"
-# The KML endpoints are copied from the main vehicle's third-lap observations
-# at 07:42:25 and 07:43:35. This provenance label is not an anomaly time window
-# and is never used by spatial passage detection.
+# KML 两个端点来自主站第 3 圈 07:42:25 和 07:43:35 的实际轨迹。
+# DISCOVERY_SAMPLE 只记录“坐标如何发现”的来源，不是异常时间窗，也不会参与
+# 空间通过检测；其余通过记录才是独立重复验证样本。
 DISCOVERY_SAMPLE = ("主站", 3)
 DISCOVERY_ROLE = "发现样本"
 REPLICATION_ROLE = "重复验证样本"
 
 REPORT_ROOT = ROOT / "outputs" / "环形道" / "reports"
 UTM_FORMAL_ROOT = REPORT_ROOT / "utm_formal"
+# 正式母版受 SHA256 锁定。若确需换母版，应同时人工核对媒体文件位置、更新哈希，
+# 并重新运行最终成品校验，不能只把路径指向另一个 DOCX。
 USER_REPORT_TEMPLATE = Path(
     "/Users/chenxingjian/Downloads/环形道正式运动段电子地图匹配实验报告.docx"
 )
@@ -122,6 +144,7 @@ LEGACY_DOPPLER_DIR = REPORT_ROOT / "map_validation"
 LEGACY_DOPPLER_FIG_DIR = ROOT / "outputs" / "环形道" / "figures" / "map_validation"
 REPORT_MD = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_UTM正式里程综合修订版.md"
 REPORT_DOCX = REPORT_ROOT / "环形道正式运动段电子地图匹配实验报告_UTM正式里程综合修订版.docx"
+# ── 正式地图口径：两个片段的名称和顺序共同定义闭合主环线 ──────────────────
 ORDERED_PIECES = (
     "1zT3合并总(无属性版)_pos_Pieces.txt",
     "new_2Z-T1-合并终(无属性版)_pos2_Pieces.txt",
@@ -149,6 +172,7 @@ SOURCE_TEMPLATE_FIGURES = {
     ),
 }
 
+# ── 常用调整区：仅影响图件外观，不影响计算结果 ────────────────────────────
 PERSISTENT_COLORS = {
     "主站": "#d62728",
     "从站1": "#2ca02c",
@@ -236,7 +260,11 @@ def extract_source_template_figures(
     template_path: Path,
     output_dir: Path,
 ) -> dict[str, Path]:
-    """Extract the four approved Google Earth figures from the locked template."""
+    """从锁定母版提取 4 张已批准的 Google Earth 图。
+
+    参数是母版和提取目录，返回“图件用途 → 文件路径”的映射。函数先校验母版和
+    每张图片的 SHA256；任何不一致都会立即报错，防止报告悄悄混入错误版本图件。
+    """
     actual_template_hash = sha256(template_path.read_bytes()).hexdigest()
     if actual_template_hash != USER_REPORT_TEMPLATE_SHA256:
         raise ValueError(f"用户报告母版SHA256不一致: {actual_template_hash}")
@@ -258,7 +286,11 @@ def extract_source_template_figures(
 
 
 def prepare_doppler_artifacts() -> None:
-    """将本次报告需要的既有 Doppler 结果复制到独立输出目录。"""
+    """把已验证的 Doppler CSV/PNG 复制到本次正式报告目录。
+
+    本函数不重新计算 Doppler；缺少任一源文件时直接报错。若要修改 Doppler
+    算法，应先运行对应速度脚本产生并验证结果，再由这里归档。
+    """
     csv_names = ["环形道_GNSS_Doppler速度对比统计.csv"]
     for vehicle in VEHICLE_COLORS:
         csv_names.extend(
@@ -282,6 +314,12 @@ def prepare_doppler_artifacts() -> None:
 
 
 def main() -> int:
+    """依次执行正式报告全流程，成功返回 0。
+
+    主要副作用是创建报告目录并写入 CSV、PNG、Markdown 和 DOCX。各阶段的返回值
+    会继续传给下游，因此新增分析时应明确它依赖“全时段”还是“正式时段”数据。
+    最后一步强制校验成品结构，校验失败时不会返回成功状态。
+    """
     configure_matplotlib()
     extract_source_template_figures(
         USER_REPORT_TEMPLATE,
@@ -420,12 +458,17 @@ def main() -> int:
 
 
 def configure_matplotlib() -> None:
+    """设置中文字体、负号和统一绘图风格；只影响本进程后续图件。"""
     plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "SimHei"]
     plt.rcParams["axes.unicode_minus"] = False
     plt.style.use("ggplot")
 
 
 def write_csv(path: Path, df: pd.DataFrame) -> None:
+    """统一写出带 ``time`` 列、毫秒精度和 Excel 友好编码的 CSV。
+
+    输入 DataFrame 的索引应是时间索引；函数会复制并重置索引，不修改调用方数据。
+    """
     output_frame = df.reset_index()
     if "time" not in output_frame.columns:
         output_frame = output_frame.rename(columns={output_frame.columns[0]: "time"})
@@ -434,6 +477,7 @@ def write_csv(path: Path, df: pd.DataFrame) -> None:
 
 
 def persistent_highlight_intervals(intervals_by_vehicle, vehicles=None):
+    """把各车持续异常时间段转换为绘图所需的起止、颜色和图例四元组。"""
     if vehicles is None:
         vehicles = ["主站", "从站1", "从站2"]
     intervals = []
@@ -444,11 +488,13 @@ def persistent_highlight_intervals(intervals_by_vehicle, vehicles=None):
 
 
 def add_persistent_highlights(ax, intervals_by_vehicle, vehicles=None) -> None:
+    """在 Matplotlib 坐标轴上叠加持续异常半透明色带。"""
     for start, end, color, label in persistent_highlight_intervals(intervals_by_vehicle, vehicles):
         ax.axvspan(pd.Timestamp(start), pd.Timestamp(end), color=color, alpha=0.12, label=label)
 
 
 def dedupe_axis_legend(ax, loc="upper right", **kwargs) -> None:
+    """按标签去重图例，避免同类色带或曲线重复占位。"""
     handles, labels = ax.get_legend_handles_labels()
     unique_handles = []
     unique_labels = []
@@ -464,7 +510,10 @@ def dedupe_axis_legend(ax, loc="upper right", **kwargs) -> None:
 
 
 def strict_anomaly_epoch_points(matched: pd.DataFrame, threshold_m: float = 5.0) -> pd.DataFrame:
-    """Return observed epochs whose perpendicular map distance strictly exceeds the threshold."""
+    """返回 ``distance_m`` 严格大于阈值的真实超限历元。
+
+    这里故意使用 ``>`` 而不是 ``>=``，且不包含异常段合并规则带入的桥接历元。
+    """
     distance = pd.to_numeric(
         matched.get("distance_m", pd.Series(index=matched.index, dtype=float)),
         errors="coerce",
@@ -473,6 +522,7 @@ def strict_anomaly_epoch_points(matched: pd.DataFrame, threshold_m: float = 5.0)
 
 
 def _anomaly_figure_path(filename: str) -> Path:
+    """确保异常分析目录存在，并返回其中的目标图件路径。"""
     ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
     return ANOMALY_REPORT_DIR / filename
 
@@ -481,7 +531,10 @@ def plot_anomaly_distance_series(
     matched_by_vehicle: dict[str, pd.DataFrame],
     anomaly_detail: pd.DataFrame,
 ) -> Path:
-    """Plot full-scope perpendicular distance with short/persistent segment classes."""
+    """绘制正式全时段 d_perp 时序，并标出短时/持续异常分类。
+
+    返回保存后的 PNG 路径；函数会关闭 figure，适合批量生成报告。
+    """
     vehicles = ["主站", "从站1", "从站2"]
     fig, axes = plt.subplots(3, 1, figsize=(15, 9), sharex=True)
     for ax, vehicle in zip(axes, vehicles):
@@ -543,7 +596,7 @@ def plot_anomaly_spatial_distribution(
     reference_track_pieces,
     matched_by_vehicle: dict[str, pd.DataFrame],
 ) -> Path:
-    """Plot only actual d_perp > 5 m epochs, excluding normal bridge epochs."""
+    """绘制真实 ``d_perp > 5 m`` 历元的空间分布，不画正常桥接历元。"""
     fig, ax = plt.subplots(figsize=(11, 9))
     latitude_values = []
     for index, piece in enumerate(reference_track_pieces):
@@ -601,7 +654,7 @@ def plot_anomaly_spatial_distribution(
 
 
 def plot_continuity_diagnosis(diagnosis: pd.DataFrame) -> Path:
-    """Plot readable per-vehicle completeness and maximum-gap diagnostics."""
+    """按车辆绘制 RINEX/定位解完整率与最大历元间隔诊断图。"""
     output = _anomaly_figure_path("环形道_正式运动段_RINEX与定位解连续性诊断.png")
     if diagnosis.empty:
         fig, ax = plt.subplots(figsize=(15, 8))
@@ -741,7 +794,7 @@ def plot_continuity_diagnosis(diagnosis: pd.DataFrame) -> Path:
 
 
 def build_fixed_centerline_pieces(loop):
-    """Wrap the original closed main loop as the only formal map-matching reference."""
+    """把闭合主环线包装成唯一正式地图匹配参考 ``MapPiece``。"""
     return [
         MapPiece(
             name="固定轨道中心线",
@@ -754,7 +807,7 @@ def build_fixed_centerline_pieces(loop):
 
 
 def build_formal_map_outputs(matched_by_vehicle, reference_track_pieces, intervals_by_vehicle):
-    """Write formal map-matching CSVs, figures and summary table."""
+    """写出三车正式地图匹配明细、图件和汇总表，并返回汇总 DataFrame。"""
     summary_rows = []
     figure_dir = FORMAL_MAP_FIG_DIR
     figure_dir.mkdir(parents=True, exist_ok=True)
@@ -774,7 +827,12 @@ def build_formal_map_outputs(matched_by_vehicle, reference_track_pieces, interva
 
 
 def build_anomaly_outputs(matched_by_vehicle, reference_track_pieces):
-    """Detect, summarize, filter, and write all formal-motion anomaly outputs."""
+    """检测、分类、剔除并落盘正式运动段异常结果。
+
+    返回 ``(汇总, 明细, 各车剔除后匹配结果, 各车持续异常区间)``。异常规则由
+    ``detect_anomaly_segments`` 统一实现；这里负责比较全量、仅剔除持续异常、
+    剔除全部异常三种口径，避免在报告层重复定义算法。
+    """
     ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
     detected = [detect_anomaly_segments(vehicle, matched) for vehicle, matched in matched_by_vehicle.items()]
     nonempty_detected = [vehicle_detail for vehicle_detail in detected if not vehicle_detail.empty]
@@ -859,7 +917,7 @@ def enrich_rinex_diagnosis(
     solution_frames_by_vehicle: dict[str, pd.DataFrame],
     padding_s: float = 30,
 ) -> pd.DataFrame:
-    """Add RINEX signal quality and unfiltered solution-quality fields."""
+    """为每个异常窗口补充 RINEX 信号质量和未按 Q 过滤的定位解质量字段。"""
     rows = []
     for _, row in diagnosis.iterrows():
         vehicle = row["对象"]
@@ -879,6 +937,7 @@ def enrich_rinex_diagnosis(
 
 
 def rinex_window_quality_metrics(window: pd.DataFrame) -> dict[str, object]:
+    """汇总一个 RINEX 历元窗口的卫星数、SNR 和 Doppler 可解率。"""
     def minimum(column):
         return int(window[column].min()) if len(window) else 0
 
@@ -908,6 +967,7 @@ def rinex_window_quality_metrics(window: pd.DataFrame) -> dict[str, object]:
 
 
 def solution_window_quality_metrics(window: pd.DataFrame) -> dict[str, object]:
+    """汇总未过滤定位解窗口的 Q、卫星数和 ratio 分布。"""
     count = len(window)
     q = pd.to_numeric(window.get("Q", pd.Series(index=window.index, dtype=float)), errors="coerce")
     q_counts = q.dropna().astype(int).value_counts().sort_index()
@@ -944,7 +1004,7 @@ def solution_window_quality_metrics(window: pd.DataFrame) -> dict[str, object]:
 
 
 def load_continuity_solution_frames() -> dict[str, pd.DataFrame]:
-    """Load unfiltered solution epochs over the complete padded formal scope."""
+    """读取正式时段前后各扩 30 秒、且不按 Q 状态过滤的三车定位解。"""
     start = pd.Timestamp(START) - pd.Timedelta(seconds=30)
     end = pd.Timestamp(END) + pd.Timedelta(seconds=30)
     return {
@@ -959,7 +1019,11 @@ def build_rinex_continuity_outputs(
     solution_frames_by_vehicle: dict[str, pd.DataFrame],
     obs_files=None,
 ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
-    """Build and persist RINEX/solution diagnostics for every anomaly segment."""
+    """为每个异常段生成并保存 RINEX/定位解连续性诊断。
+
+    返回诊断表和可供后续坐标段分析复用的三车 RINEX 历元汇总；无异常时仍写出
+    具有固定列结构的空 CSV。
+    """
     if obs_files is None:
         obs_files = OBS_FILES
     ANOMALY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -990,7 +1054,7 @@ def build_rinex_continuity_outputs(
 
 
 def load_formal_rinex_summaries(obs_files=None) -> dict[str, pd.DataFrame]:
-    """Load all formal-scope RINEX summaries once for anomaly or passage use."""
+    """并行读取三车正式范围 RINEX 汇总，供异常和坐标段诊断共同复用。"""
     if obs_files is None:
         obs_files = OBS_FILES
     vehicles = ["主站", "从站1", "从站2"]
@@ -1012,7 +1076,7 @@ def ensure_coordinate_rinex_summaries(
     summaries: dict[str, pd.DataFrame],
     obs_files=None,
 ) -> dict[str, pd.DataFrame]:
-    """Reuse anomaly RINEX data, or lazily load it when no anomalies existed."""
+    """优先复用异常分析已读的 RINEX；无异常导致缓存为空时再延迟加载。"""
     return summaries if summaries else load_formal_rinex_summaries(obs_files)
 
 
@@ -1020,7 +1084,11 @@ def load_occlusion_coordinate_segment(
     kml_path: Path = OCCLUSION_KML,
     placemark_name: str = OCCLUSION_PLACEMARK,
 ) -> tuple[tuple[float, float], tuple[float, float]]:
-    """Load the named actual-trajectory segment from the project diagnostic KML."""
+    """读取诊断 KML 中指定实际轨迹段的首尾经纬度。
+
+    Placemark 必须唯一且至少有两个坐标；返回 ``((起点经度, 纬度),
+    (终点经度, 纬度))``。这些坐标定义空间候选段，不定义时间窗。
+    """
     if not kml_path.exists():
         raise FileNotFoundError(f"遮挡候选区段 KML 不存在: {kml_path}")
     root = ET.parse(kml_path).getroot()
@@ -1049,7 +1117,7 @@ def load_occlusion_coordinate_segment(
 
 
 def load_doppler_speed_frames() -> dict[str, pd.DataFrame]:
-    """Load already generated per-vehicle Doppler speed series for passage metrics."""
+    """读取已生成的三车 Doppler 速度时序，并去除重复时间索引。"""
     frames = {}
     for vehicle in ["主站", "从站1", "从站2"]:
         path = MAP_VALIDATION_DIR / f"{vehicle}_GNSS_Doppler速度时间序列.csv"
@@ -1065,6 +1133,7 @@ def _lap_windows_for_trajectory(
     utm_track,
     common_zero_station: float,
 ):
+    """把圈次起点转换为互不重叠的 ``(圈次, 开始, 结束)`` 时间窗。"""
     lap_records = compute_lap_rows(
         vehicle,
         full_matched,
@@ -1091,7 +1160,7 @@ def enrich_coordinate_passages(
     anomaly_detail: pd.DataFrame,
     doppler_by_vehicle: dict[str, pd.DataFrame],
 ) -> pd.DataFrame:
-    """Attach independent RINEX, unfiltered-solution, map and Doppler diagnostics."""
+    """为每次坐标段通过附加独立 RINEX、定位解、地图和 Doppler 诊断。"""
     passages = assign_coordinate_sample_roles(passages)
     rows = []
     for _, passage in passages.iterrows():
@@ -1169,7 +1238,7 @@ def enrich_coordinate_passages(
 
 
 def assign_coordinate_sample_roles(passages: pd.DataFrame) -> pd.DataFrame:
-    """Label KML provenance without turning it into a detection time window."""
+    """标记发现样本与重复验证样本，但不把 KML 来源变成检测时间窗。"""
     labeled = passages.copy()
     discovery = (
         (labeled["对象"] == DISCOVERY_SAMPLE[0])
@@ -1184,7 +1253,7 @@ def assign_coordinate_sample_roles(passages: pd.DataFrame) -> pd.DataFrame:
 
 
 def identify_kml_source_pass(passages: pd.DataFrame) -> tuple[str, int]:
-    """Identify which main-vehicle pass best reproduces the two KML endpoints."""
+    """以首尾端点距离之和最小为准，识别最符合 KML 来源的主站圈次。"""
     main = passages[passages["对象"] == "主站"].copy()
     start_distance = pd.to_numeric(main["起点最近距离_m"], errors="coerce")
     end_distance = pd.to_numeric(main["终点最近距离_m"], errors="coerce")
@@ -1196,7 +1265,7 @@ def identify_kml_source_pass(passages: pd.DataFrame) -> tuple[str, int]:
 
 
 def coordinate_recurrence_summary(passages: pd.DataFrame) -> pd.DataFrame:
-    """Summarize all passages and the independent replication subset separately."""
+    """分别汇总全部通过记录和排除发现样本后的独立重复验证记录。"""
     if passages.empty:
         return pd.DataFrame(
             [
@@ -1240,7 +1309,11 @@ def build_coordinate_passage_outputs(
     anomaly_detail: pd.DataFrame,
     obs_files=None,
 ) -> pd.DataFrame:
-    """Find each vehicle/lap passage by coordinates and persist enriched diagnostics."""
+    """按空间坐标寻找每车每圈的候选段通过，并保存增强诊断结果。
+
+    注意：三车各自在自己的轨迹和圈次内寻找同一经纬度区段，不能用主站时间窗
+    替代“同一空间”。函数同时验证 KML 记录来源是否仍对应 ``DISCOVERY_SAMPLE``。
+    """
     rinex_summaries = ensure_coordinate_rinex_summaries(rinex_summaries, obs_files)
     start_lonlat, end_lonlat = load_occlusion_coordinate_segment()
     common_zero_station = main_formal_start_station(full_matched_by_vehicle)
@@ -1290,6 +1363,7 @@ def build_coordinate_passage_outputs(
 
 
 def persistent_interval_text(vehicle: str, intervals_by_vehicle) -> str:
+    """把指定车辆的持续异常区间格式化为报告可直接使用的中文文本。"""
     intervals = intervals_by_vehicle.get(vehicle, [])
     if not intervals:
         return "无"
@@ -1300,7 +1374,7 @@ def persistent_interval_text(vehicle: str, intervals_by_vehicle) -> str:
 
 
 def plot_anomaly_sensitivity_improvement(summary: pd.DataFrame) -> None:
-    """Plot before/after map-matching metrics and explicit improvement amounts."""
+    """绘制异常剔除前后地图匹配指标及下降量；结果属于敏感性分析。"""
     figure_dir = FORMAL_MAP_FIG_DIR
     figure_dir.mkdir(parents=True, exist_ok=True)
     vehicles = summary["对象"].tolist()
@@ -1339,7 +1413,7 @@ def build_speed_and_lap_outputs(
     intervals_by_vehicle,
     utm_track,
 ):
-    """Generate speed time series and speed-stage rows.
+    """生成原始/投影速度、圈次和速度档结果，并写出表格与图件。
 
     速度图保留 `FULL_START` 之后的数据，用来展示准备段和起跑判定；正式误差统计
     仍只在 `START` 到 `END` 之间计算。
@@ -1386,7 +1460,7 @@ def build_speed_and_lap_outputs(
 
 
 def plot_analysis_scope(utm_track, full_matched_by_vehicle, intervals_by_vehicle) -> None:
-    """Show preparation segment, formal segment and common mileage zero in one figure."""
+    """在一张图中说明准备段、正式时段和共同沿线里程零点。"""
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
     fig, axes = plt.subplots(2, 1, figsize=(15, 9), gridspec_kw={"height_ratios": [1.35, 1.0]})
 
@@ -1453,7 +1527,11 @@ def plot_analysis_scope(utm_track, full_matched_by_vehicle, intervals_by_vehicle
 
 
 def compute_speed_series(trajectory, projection, prefix):
-    """Compute epoch-to-epoch horizontal speed from raw trajectory positions."""
+    """由相邻经纬度轨迹点计算逐历元水平速度。
+
+    经纬度先投影到平面坐标，速度为水平步长除以时间差；非正时间差或超过 2 秒的
+    间隔会置为 NaN，避免把数据中断误当速度。返回值保留 dt、步长和可用的 Q 字段。
+    """
     east_m, north_m = lonlat_to_xy(trajectory["lon"].to_numpy(), trajectory["lat"].to_numpy(), projection)
     epoch_interval_s = trajectory.index.to_series().diff().dt.total_seconds().to_numpy()
     horizontal_step_m = np.concatenate([[np.nan], np.hypot(np.diff(east_m), np.diff(north_m))])
@@ -1472,11 +1550,12 @@ def compute_speed_series(trajectory, projection, prefix):
 
 
 def compute_projected_speed_series(matched, utm_track):
-    """按电子地图第5列正式里程计算投影后沿线速度。"""
+    """按电子地图第 5 列正式累计里程计算投影后的沿线速度。"""
     return compute_official_projected_speed(matched, utm_track.loop_length_m)
 
 
 def speed_summary_row(vehicle, speed_kmh, prefix):
+    """把单车速度序列汇总为历元数、均值、中位数、P95 和最大值一行。"""
     valid_speed = pd.to_numeric(speed_kmh, errors="coerce").dropna()
     return {
         "对象": vehicle,
@@ -1489,7 +1568,7 @@ def speed_summary_row(vehicle, speed_kmh, prefix):
 
 
 def build_speed_stage_summary(projected_speed_by_vehicle):
-    """Identify the experiment speed stages from the common projected-speed trend."""
+    """由三车投影速度共同趋势识别 30/50/80 km/h 三个实验速度阶段。"""
     speed_columns = []
     for vehicle in ["主站", "从站1", "从站2"]:
         speed_columns.append(projected_speed_by_vehicle[vehicle]["projected_speed_kmh_5epoch_median"].rename(vehicle))
@@ -1522,6 +1601,7 @@ def build_speed_stage_summary(projected_speed_by_vehicle):
 
 
 def first_sustained_speed_crossing(speed, threshold_kmh, search_start):
+    """寻找首次持续越过阈值的时刻，短暂尖峰不作为速度档切换点。"""
     search = speed[speed.index >= search_start]
     candidates = search[search > threshold_kmh]
     for candidate_time in candidates.index:
@@ -1534,7 +1614,7 @@ def first_sustained_speed_crossing(speed, threshold_kmh, search_start):
 
 
 def main_formal_start_station(matched_by_vehicle) -> float:
-    """返回正式运动起点主站的第5列正式里程坐标。"""
+    """返回正式运动起点主站的第 5 列正式累计里程坐标。"""
     main_formal = matched_by_vehicle["主站"].loc[pd.Timestamp(START) :]
     if main_formal.empty:
         raise ValueError("主站轨迹不包含正式运动起点或之后的历元")
@@ -1542,7 +1622,7 @@ def main_formal_start_station(matched_by_vehicle) -> float:
 
 
 def compute_lap_rows(vehicle, full_matched, utm_track, common_zero_station):
-    """用第5列正式里程返回正式起点之后的各圈起始时刻。"""
+    """用第 5 列正式累计里程返回正式起点之后的各圈起始时刻。"""
     formal_matched = full_matched.loc[pd.Timestamp(START) :]
     return build_official_lap_rows(
         vehicle,
@@ -1553,6 +1633,7 @@ def compute_lap_rows(vehicle, full_matched, utm_track, common_zero_station):
 
 
 def plot_raw_speed(raw_series, speed_stage_summary, intervals_by_vehicle):
+    """绘制三车原始位置差分速度及相对 5 历元中值的短时波动。"""
     fig, axes = plt.subplots(2, 1, figsize=(15, 8), sharex=True, gridspec_kw={"height_ratios": [2.2, 1.0]})
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
     for vehicle, data in raw_series.items():
@@ -1574,6 +1655,7 @@ def plot_raw_speed(raw_series, speed_stage_summary, intervals_by_vehicle):
 
 
 def plot_projected_speed(projected_series, speed_stage_summary, intervals_by_vehicle):
+    """分车绘制固定中心线投影速度及其 5 历元滑动中值。"""
     fig, axes = plt.subplots(3, 1, figsize=(15, 10), sharex=True)
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
     for ax, vehicle in zip(axes, ["主站", "从站1", "从站2"]):
@@ -1591,6 +1673,7 @@ def plot_projected_speed(projected_series, speed_stage_summary, intervals_by_veh
 
 
 def decorate_speed_axes(axes, speed_stage_summary, intervals_by_vehicle):
+    """给速度图统一添加准备段、正式起点和速度档边界标记。"""
     prep_start = pd.Timestamp(PREP_START)
     prep_end = pd.Timestamp(PREP_END)
     start = pd.Timestamp(START)
@@ -1607,7 +1690,7 @@ def decorate_speed_axes(axes, speed_stage_summary, intervals_by_vehicle):
 
 
 def build_formal_baseline_outputs(matched, baselines, intervals_by_vehicle):
-    """Write formal moving-base baseline validation outputs."""
+    """生成全量正式时段 moving-base 基线验证明细、图件和汇总。"""
     summary_rows = []
     validation_by_rover = {}
     for rover in ["从站1", "从站2"]:
@@ -1632,7 +1715,7 @@ def build_formal_baseline_outputs(matched, baselines, intervals_by_vehicle):
 
 
 def build_filtered_baseline_outputs(filtered_matched, baselines, intervals_by_vehicle):
-    """Write baseline validation outputs after anomaly filtering."""
+    """用剔除异常后的轨迹生成基线验证明细、图件和汇总。"""
     summary_rows = []
     validation_by_rover = {}
     for rover in ["从站1", "从站2"]:
@@ -1661,6 +1744,7 @@ def build_filtered_baseline_outputs(filtered_matched, baselines, intervals_by_ve
 
 
 def build_baseline_component_residual_summary(full_validations, filtered_validations):
+    """汇总两条主从基线在全量/剔除后口径下的 E、N 分量残差。"""
     rows = []
     for rover in ["从站1", "从站2"]:
         rows.append(component_residual_row(f"主站-{rover}", "全量正式运动段", full_validations[rover]))
@@ -1675,6 +1759,7 @@ def build_baseline_component_residual_summary(full_validations, filtered_validat
 
 
 def component_residual_row(label: str, scope: str, validation: pd.DataFrame) -> dict:
+    """把一份基线验证表压缩为 E/N 均值、RMSE 和相关系数一行。"""
     delta_e = pd.to_numeric(validation["delta_e_m"], errors="coerce")
     delta_n = pd.to_numeric(validation["delta_n_m"], errors="coerce")
     corr = float(delta_e.corr(delta_n)) if delta_e.notna().sum() > 1 and delta_n.notna().sum() > 1 else float("nan")
@@ -1691,7 +1776,7 @@ def component_residual_row(label: str, scope: str, validation: pd.DataFrame) -> 
 
 
 def plot_baseline_filter_improvement(full_summary: pd.DataFrame, filtered_summary: pd.DataFrame) -> None:
-    """Plot full-vs-filtered baseline validation metrics."""
+    """绘制基线验证指标在异常剔除前后的变化。"""
     rows = []
     for rover in ["主站-从站1", "主站-从站2"]:
         full = full_summary[full_summary["label"] == rover].iloc[0]
@@ -1728,7 +1813,7 @@ def plot_baseline_filter_improvement(full_summary: pd.DataFrame, filtered_summar
 
 
 def build_formal_mileage_diff_outputs(utm_track, matched, baselines, output_suffix=""):
-    """Compute signed cumulative mileage difference on the closed main loop.
+    """计算并保存闭合主环线上的有符号累计里程差。
 
     数学模型：
     - S_i(t)：车辆 i 投影到闭合主环线后的里程坐标，范围是 [0, loop_length)。
@@ -1777,12 +1862,14 @@ def build_formal_mileage_diff_outputs(utm_track, matched, baselines, output_suff
 
 
 def load_mileage_diff_detail(rover: str) -> pd.DataFrame:
+    """读取指定从站的累计里程差明细，并恢复排序后的时间索引。"""
     detail = pd.read_csv(FORMAL_BASELINE_DIR / f"{rover}_正式运动段_cumulative_mileage_diff.csv")
     detail["time"] = pd.to_datetime(detail["time"])
     return detail.set_index("time").sort_index()
 
 
 def build_mileage_stage_outputs(speed_stage_summary: pd.DataFrame) -> pd.DataFrame:
+    """按速度阶段汇总两从站沿线相对位置差的起点、终点和变化量。"""
     rows = []
     for rover, label in [("从站1", "主站-从站1"), ("从站2", "主站-从站2")]:
         detail = load_mileage_diff_detail(rover)
@@ -1811,6 +1898,7 @@ def build_mileage_stage_outputs(speed_stage_summary: pd.DataFrame) -> pd.DataFra
 
 
 def plot_cumulative_mileage_diff_time(speed_stage_summary: pd.DataFrame, intervals_by_vehicle) -> None:
+    """绘制两条有符号累计里程差时序，并标出速度档和持续异常段。"""
     fig, axes = plt.subplots(2, 1, figsize=(15, 7.5), sharex=True)
     plot_specs = [("从站1", "主站-从站1", "#0057b8"), ("从站2", "主站-从站2", "#ff7f0e")]
     for ax, (rover, label, color) in zip(axes, plot_specs):
@@ -1833,7 +1921,7 @@ def plot_cumulative_mileage_diff_time(speed_stage_summary: pd.DataFrame, interva
 
 
 def unwrap_station_from_common_zero(station: np.ndarray, common_zero_station: float, loop_length: float) -> np.ndarray:
-    """Unwrap modulo-loop station coordinates into a continuous mileage series.
+    """把闭合环线的模里程坐标展开为相对共同零点的连续里程序列。
 
     闭合主环线的原始里程坐标在 [0, L) 内循环。相邻历元跨越 0/L 断点时，
     直接相减会产生接近 L 的假跳变。这里把每个相邻差值折回 [-L/2, L/2)，
@@ -1849,6 +1937,7 @@ def unwrap_station_from_common_zero(station: np.ndarray, common_zero_station: fl
 
 
 def plot_formal_baseline_length(validations, intervals_by_vehicle) -> None:
+    """绘制 RTK/地图参考基线长度及二者差值的增强时序图。"""
     fig, axes = plt.subplots(4, 1, figsize=(15, 11), sharex=True, gridspec_kw={"height_ratios": [2.0, 1.0, 2.0, 1.0]})
     for i, rover in enumerate(["从站1", "从站2"]):
         validation = validations[rover]
@@ -1876,7 +1965,7 @@ def plot_formal_baseline_length(validations, intervals_by_vehicle) -> None:
 
 
 def load_speed_series(vehicle: str) -> pd.DataFrame:
-    """读取各车 GPS L1 Doppler 速度，用于正式报告组合图。"""
+    """读取指定车辆 GPS L1 Doppler 速度，用于正式报告组合图。"""
     speed = pd.read_csv(
         MAP_VALIDATION_DIR / f"{vehicle}_GNSS_Doppler速度时间序列_0700_0745.csv"
     )
@@ -1885,6 +1974,7 @@ def load_speed_series(vehicle: str) -> pd.DataFrame:
 
 
 def plot_formal_baseline_length_speed(validations, intervals_by_vehicle) -> None:
+    """把主从基线长度与对应两车 Doppler 速度叠加到组合图。"""
     speed_by_vehicle = {vehicle: load_speed_series(vehicle) for vehicle in ["主站", "从站1", "从站2"]}
     fig, axes = plt.subplots(2, 1, figsize=(15, 8.5), sharex=True)
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
@@ -1931,6 +2021,7 @@ def plot_formal_baseline_length_speed(validations, intervals_by_vehicle) -> None
 
 
 def plot_formal_baseline_en_residuals(validations, intervals_by_vehicle) -> None:
+    """绘制两条主从基线的 E/N 分量残差及其均值。"""
     fig, axes = plt.subplots(2, 1, figsize=(15, 8), sharex=True)
     for ax, rover in zip(axes, ["从站1", "从站2"]):
         validation = validations[rover]
@@ -1951,26 +2042,31 @@ def plot_formal_baseline_en_residuals(validations, intervals_by_vehicle) -> None
 
 
 def rmse(values) -> float:
+    """忽略非有限值后计算均方根；无有效值时返回 NaN。"""
     arr = np.asarray(values, dtype=float)
     arr = arr[np.isfinite(arr)]
     return float(math.sqrt(float(np.mean(arr * arr)))) if len(arr) else float("nan")
 
 
 def percentile(values, q) -> float:
+    """忽略非有限值后计算指定百分位；无有效值时返回 NaN。"""
     arr = np.asarray(values, dtype=float)
     arr = arr[np.isfinite(arr)]
     return float(np.percentile(arr, q)) if len(arr) else float("nan")
 
 
 def f3(value) -> str:
+    """把报告数值统一格式化为 3 位小数。"""
     return f"{float(value):.3f}"
 
 
 def f2(value) -> str:
+    """把报告百分比统一格式化为 2 位小数并附加百分号。"""
     return f"{float(value):.2f}%"
 
 
 def table(headers, rows) -> str:
+    """生成列数严格一致的 Markdown 表格文本。"""
     expected = len(headers)
     if expected == 0:
         raise ValueError("table: 表头不得为空")
@@ -1986,11 +2082,13 @@ def table(headers, rows) -> str:
 
 
 def escape_markdown_table_cell(value) -> str:
+    """转义 Markdown 表格单元格中的反斜杠、竖线和换行。"""
     text = str(value).replace("\r\n", "\n").replace("\r", "\n")
     return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "<br>")
 
 
 def parse_markdown_table_row(line: str) -> list[str]:
+    """解析本项目生成的 Markdown 表格行，并还原转义字符与换行。"""
     stripped = line.strip()
     if not (stripped.startswith("|") and stripped.endswith("|")):
         raise ValueError(f"Markdown表格行格式无效: {line!r}")
@@ -2014,6 +2112,8 @@ def parse_markdown_table_row(line: str) -> list[str]:
     return cells
 
 
+# 报告格式化函数依赖的 DataFrame 最小字段契约。上游列名变化时，应先更新生成端，
+# 再审查这里和相应测试；不要通过静默填默认值掩盖数据接口不兼容。
 REPORT_FRAME_CONTRACTS = {
     "anomaly_summary_rows": (
         "对象",
@@ -2056,7 +2156,7 @@ REPORT_FRAME_CONTRACTS = {
 
 
 def require_frame_columns(frame: pd.DataFrame, helper: str, required=None) -> None:
-    """Validate a report helper's named DataFrame contract."""
+    """校验报告辅助函数所需的 DataFrame 字段契约，缺列时给出明确错误。"""
     expected = tuple(required if required is not None else REPORT_FRAME_CONTRACTS[helper])
     missing = [column for column in expected if column not in frame.columns]
     if missing:
@@ -2064,7 +2164,7 @@ def require_frame_columns(frame: pd.DataFrame, helper: str, required=None) -> No
 
 
 def strict_boolean_series(values: pd.Series, helper: str, column: str) -> pd.Series:
-    """Parse only explicit boolean representations and reject ambiguous values."""
+    """只接受明确的布尔表示，拒绝可能被 Python 错判真假的含糊值。"""
     parsed = []
     true_strings = {"true", "1", "是"}
     false_strings = {"false", "0", "否"}
@@ -2093,7 +2193,7 @@ def strict_boolean_series(values: pd.Series, helper: str, column: str) -> pd.Ser
 
 
 def anomaly_summary_rows(anomaly_summary: pd.DataFrame) -> list[list[str]]:
-    """Format the per-vehicle anomaly totals computed for this report run."""
+    """把本次运行计算出的各车异常汇总格式化为报告表格行。"""
     if anomaly_summary.empty:
         return []
     require_frame_columns(anomaly_summary, "anomaly_summary_rows")
@@ -2116,6 +2216,7 @@ def anomaly_summary_rows(anomaly_summary: pd.DataFrame) -> list[list[str]]:
 
 
 def _interruption_mask(frame: pd.DataFrame, prefix: str) -> pd.Series:
+    """依据中断数、缺失数和实际历元数生成 RINEX/定位解中断掩码。"""
     interruption_count = pd.to_numeric(
         frame.get(f"{prefix}_中断次数", pd.Series(0, index=frame.index)), errors="coerce"
     ).fillna(0)
@@ -2129,7 +2230,7 @@ def _interruption_mask(frame: pd.DataFrame, prefix: str) -> pd.Series:
 
 
 def continuity_conclusion_text(rinex_diagnosis: pd.DataFrame) -> str:
-    """Summarize continuity diagnostics without creating anomaly categories."""
+    """生成连续性诊断结论文字，但不据此新增或修改异常类别。"""
     if rinex_diagnosis.empty:
         return "无记录，无法评价 RINEX 原始观测与定位解连续性。"
     require_frame_columns(rinex_diagnosis, "continuity_conclusion_text")
@@ -2145,7 +2246,7 @@ def continuity_conclusion_text(rinex_diagnosis: pd.DataFrame) -> str:
 
 
 def coordinate_passage_conclusion_text(passages: pd.DataFrame) -> str:
-    """Report recurrence with the KML discovery sample kept out of validation."""
+    """生成空间重复性结论，并把 KML 发现样本排除在独立验证之外。"""
     if passages.empty:
         return "无记录，无法评价固定经纬度遮挡候选段的空间重复性。"
     require_frame_columns(passages, "coordinate_passage_conclusion_text")
@@ -2165,7 +2266,7 @@ def coordinate_passage_conclusion_text(passages: pd.DataFrame) -> str:
 
 
 def coordinate_passage_rows(passages: pd.DataFrame) -> list[list[str]]:
-    """Format all vehicle/lap passages for a readable report table."""
+    """把所有车辆/圈次的空间通过记录格式化为可读报告表格行。"""
     if passages.empty:
         return []
     require_frame_columns(passages, "coordinate_passage_rows")
@@ -2193,6 +2294,7 @@ def coordinate_passage_rows(passages: pd.DataFrame) -> list[list[str]]:
 
 
 def row_by_label(df, label):
+    """按 ``label`` 精确取得唯一报告汇总行；缺失时让调用方立即失败。"""
     return df[df["label"] == label].iloc[0]
 
 
@@ -2213,6 +2315,11 @@ def build_report(
     mileage_stage_summary,
     intervals_by_vehicle,
 ) -> str:
+    """把各阶段统计结果组装为完整 Markdown 报告正文。
+
+    本函数只负责取值、格式化和组织章节，不重新计算分析指标。返回字符串由
+    ``main()`` 写入 ``REPORT_MD``；正文引用的图件必须已经由上游阶段生成。
+    """
     main = row_by_label(map_summary, "主站 正式运动段")
     rover1 = row_by_label(map_summary, "从站1 正式运动段")
     rover2 = row_by_label(map_summary, "从站2 正式运动段")
@@ -2524,6 +2631,7 @@ def build_report(
 
 
 def lap_rows(lap_summary):
+    """把各车圈次起点整理为报告中的固定三圈表格行，不足三圈填“无”。"""
     rows = []
     for vehicle in ["主站", "从站1", "从站2"]:
         d = lap_summary[lap_summary["对象"] == vehicle].sort_values("圈次")
@@ -2535,6 +2643,7 @@ def lap_rows(lap_summary):
 
 
 def speed_stage_rows(speed_stage_summary):
+    """把速度阶段汇总格式化为报告表格行。"""
     rows = []
     for _, row in speed_stage_summary.iterrows():
         rows.append(
@@ -2550,6 +2659,7 @@ def speed_stage_rows(speed_stage_summary):
 
 
 def baseline_integrated_rows(b1, bf1, b2, bf2, en_residual_summary):
+    """合并基线模长和 E/N 分量指标，生成全量/剔除后的综合表格行。"""
     baseline_rows = [
         ("主站-从站1", "全量正式运动段", b1),
         ("主站-从站1", "剔除全部异常段后", bf1),
@@ -2582,6 +2692,7 @@ def baseline_integrated_rows(b1, bf1, b2, bf2, en_residual_summary):
 
 
 def mileage_stage_rows(mileage_stage_summary: pd.DataFrame):
+    """把分速度阶段的沿线相对位置差格式化为报告表格行。"""
     rows = []
     for _, row in mileage_stage_summary.iterrows():
         rows.append(
@@ -2597,6 +2708,7 @@ def mileage_stage_rows(mileage_stage_summary: pd.DataFrame):
 
 
 def key_anomaly_rows(anomaly_detail):
+    """选取全部持续异常和每车距离最大的两个短时异常作为正文重点表格。"""
     rows = []
     persistent = anomaly_detail[anomaly_detail["异常类型"] == "持续异常段"]
     short = anomaly_detail[anomaly_detail["异常类型"] == "短时异常段"]
@@ -2625,6 +2737,7 @@ def key_anomaly_rows(anomaly_detail):
 
 
 def en_residual_rows(en_residual_summary):
+    """把 E/N 基线残差汇总格式化为报告表格行。"""
     rows = []
     for _, row in en_residual_summary.iterrows():
         rows.append(
@@ -2643,6 +2756,7 @@ def en_residual_rows(en_residual_summary):
 
 
 def anomaly_sensitivity_rows(anomaly_sensitivity_summary):
+    """把各车异常剔除前后核心指标格式化为敏感性分析表格行。"""
     rows = []
     for vehicle in ["主站", "从站1", "从站2"]:
         row = anomaly_sensitivity_summary[anomaly_sensitivity_summary["对象"] == vehicle].iloc[0]
@@ -2666,6 +2780,7 @@ def anomaly_sensitivity_rows(anomaly_sensitivity_summary):
 
 
 def anomaly_sensitivity_improvement_rows(anomaly_sensitivity_summary):
+    """计算并格式化各指标剔除前后的绝对下降量和下降比例。"""
     rows = []
     for vehicle in ["主站", "从站1", "从站2"]:
         row = anomaly_sensitivity_summary[anomaly_sensitivity_summary["对象"] == vehicle].iloc[0]
@@ -2686,7 +2801,7 @@ def anomaly_sensitivity_improvement_rows(anomaly_sensitivity_summary):
 
 
 def clear_template_body(document: Document) -> None:
-    """Remove template body content while preserving styles and final section setup."""
+    """清空母版正文和旧图片关系，同时保留样式与最终节设置。"""
     body = document._element.body
     section_properties = body.sectPr
     for child in list(body):
@@ -2702,6 +2817,11 @@ def markdown_to_docx(
     docx_path: Path,
     template_path: Optional[Path] = None,
 ) -> None:
+    """把本项目受限 Markdown 转换成 DOCX，并可复用锁定母版样式。
+
+    支持三级标题、段落、图片和管道表格；宽表会临时切换横向页面再恢复纵向。
+    图片缺失或表格列数不一致会立即报错。函数最终写入 ``docx_path``。
+    """
     document = Document(template_path) if template_path else Document()
     if template_path:
         clear_template_body(document)
@@ -2780,6 +2900,7 @@ def markdown_to_docx(
 
 
 def _markdown_image_paths(markdown: str, base_dir: Path) -> list[Path]:
+    """按正文顺序解析并校验 Markdown 的本地图片路径。"""
     paths = []
     for line_number, line in enumerate(markdown.splitlines(), start=1):
         stripped = line.strip()
@@ -2797,6 +2918,7 @@ def _markdown_image_paths(markdown: str, base_dir: Path) -> list[Path]:
 
 
 def _validated_figure_hash(blob: bytes, *, label: str) -> str:
+    """验证图片可解码、尺寸足够且非空白，再返回内容 SHA256。"""
     try:
         with Image.open(BytesIO(blob)) as image:
             image.load()
@@ -2819,7 +2941,11 @@ def _validated_figure_hash(blob: bytes, *, label: str) -> str:
 
 
 def validate_final_report_artifacts(markdown_path: Path, docx_path: Path) -> dict:
-    """Fail fast when the final report silently loses required content or media."""
+    """严格校验最终 Markdown/DOCX 的必需内容、结构和媒体一致性。
+
+    校验包括章节与术语、表格/图片数量、DOCX ZIP 完整性、每张源图与嵌入图的
+    顺序及哈希。返回校验计数摘要；任何失败均抛出异常，防止交付残缺报告。
+    """
     markdown = markdown_path.read_text(encoding="utf-8")
     required_markdown = (
         "## 3. 异常数据分析",
@@ -2951,6 +3077,10 @@ def add_markdown_table(
     table_number: int = 1,
     first_line_number: int = 1,
 ) -> None:
+    """把 Markdown 表格写入 DOCX，并设置重复表头、禁止跨页拆行和字号。
+
+    ``table_number`` 与 ``first_line_number`` 只用于生成可定位的错误信息；空表不写入。
+    """
     if not lines:
         return
     parsed = [parse_markdown_table_row(line) for line in lines]
