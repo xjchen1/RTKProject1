@@ -1,3 +1,12 @@
+"""用地图投影点验证 moving-base RTK 水平基线向量。
+
+主站和从站轨迹先各自投影到地图，再用同一历元的两投影点构造 base→rover
+参考 E/N 向量，与 RTK baseline 的 E/N 比较。输出包括向量、长度、沿向、
+横向和航向误差。累计沿线里程差不是本脚本的 baseline 长度指标。
+
+常用调整优先通过命令行完成；本通用验证器不等同于最终固定中心线正式报告。
+"""
+
 import argparse
 import json
 import sys
@@ -49,6 +58,7 @@ STAGES = [
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构造地图、主从轨迹、阶段时间窗、状态和输出参数。"""
     parser = argparse.ArgumentParser(description="Validate 环形道 moving-baseline vectors against electronic map")
     parser.add_argument("--map-dir", default=str(DEFAULT_MAP_DIR), help="Directory containing electronic map txt pieces")
     parser.add_argument("--base-log", default=str(DEFAULT_BASE_LOG), help="环形道 main-station NovAtel LOG with BESTGNSSPOSA")
@@ -89,6 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """逐 baseline 对齐主从投影轨迹，输出明细、统计和诊断图。"""
     args = build_parser().parse_args(argv)
     configure_matplotlib()
 
@@ -196,16 +207,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def configure_matplotlib() -> None:
+    """配置中文字体和 ggplot 样式。"""
     plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "SimHei"]
     plt.rcParams["axes.unicode_minus"] = False
     plt.style.use("ggplot")
 
 
 def safe_label(label: str) -> str:
+    """生成可安全用于输出文件名的标签。"""
     return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in label)
 
 
 def resolve_rtk_trajectories(args) -> tuple[Optional[Path], dict[str, Path]]:
+    """解析可选主站/从站绝对 LLH 路径，缺失时允许融合回退。"""
     if args.trajectory_source == "fused":
         return None, {}
 
@@ -231,6 +245,7 @@ def resolve_rtk_trajectories(args) -> tuple[Optional[Path], dict[str, Path]]:
 
 
 def resolve_rover_path(label: str, rover_paths: dict[str, Path]) -> Optional[Path]:
+    """按 baseline 标签中的从站关键字找到 LLH 路径。"""
     for key, path in rover_paths.items():
         if key in label:
             return path
@@ -238,10 +253,12 @@ def resolve_rover_path(label: str, rover_paths: dict[str, Path]) -> Optional[Pat
 
 
 def filter_stage(df: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
+    """按阶段闭区间筛选，保持原列和时间索引。"""
     return df[(df.index >= pd.Timestamp(start)) & (df.index <= pd.Timestamp(end))]
 
 
 def write_validation_csv(path: Path, validation: pd.DataFrame) -> Path:
+    """将时间索引转为毫秒文本并覆盖写出 UTF-8 BOM CSV。"""
     out = validation.reset_index().rename(columns={"index": "time"})
     out["time"] = pd.to_datetime(out["time"]).dt.strftime("%Y-%m-%d %H:%M:%S.%f").str[:-3]
     out.to_csv(path, index=False, encoding="utf-8-sig")

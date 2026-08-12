@@ -1,3 +1,10 @@
+"""环形道 UTM 固定中心线匹配的隔离试算入口。
+
+维护提示：本脚本用于比较旧局部平面算法和 UTM/电子地图第 5 列正式里程，
+输出在独立 trial 目录；不要把它当作最终报告生成器。正式口径由
+``generate_环形道_formal_motion_report.py`` 统一应用。
+"""
+
 from pathlib import Path
 
 import pandas as pd
@@ -38,6 +45,7 @@ ORDERED_PIECES = (
 
 
 def load_formal_inputs():
+    """读取正式三车轨迹、旧闭环和固定中心线输入。"""
     pieces = load_electronic_map(MAP_DIR)
     legacy_loop = build_main_loop(pieces)
     fixed_centerline = build_fixed_centerline_pieces(legacy_loop)
@@ -55,6 +63,7 @@ def load_formal_inputs():
 
 
 def build_mileage_outputs(trajectories, legacy_loop, utm_matched):
+    """生成旧重算里程与 UTM 正式里程的逐历元对照。"""
     outputs = {}
     for vehicle, trajectory in trajectories.items():
         legacy_station, _, _, _ = project_to_loop(
@@ -76,6 +85,7 @@ def build_mileage_outputs(trajectories, legacy_loop, utm_matched):
 
 
 def build_relative_outputs(mileage_outputs, legacy_loop_length_m, official_loop_length_m):
+    """分别展开两种闭环里程，计算从站相对主站的有符号沿线差。"""
     outputs = {}
     for rover in ("从站1", "从站2"):
         common = mileage_outputs["主站"].join(
@@ -110,6 +120,7 @@ def build_relative_outputs(mileage_outputs, legacy_loop_length_m, official_loop_
 
 
 def build_anomaly_comparison(current_matched, utm_matched):
+    """比较两种方法的 5 米超限历元和异常段分类数量。"""
     rows = []
     methods = (("当前局部东-北", current_matched), ("UTM+正式里程", utm_matched))
     for method, matched_by_vehicle in methods:
@@ -129,6 +140,7 @@ def build_anomaly_comparison(current_matched, utm_matched):
 
 
 def main() -> int:
+    """执行方法对照并写出试验 CSV/Markdown，不改正式报告文件。"""
     pieces, legacy_loop, fixed_centerline, trajectories = load_formal_inputs()
     utm_track = build_fixed_utm_track(pieces, ORDERED_PIECES, epsg=32650)
     current_matched = {

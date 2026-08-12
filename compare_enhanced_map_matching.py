@@ -1,3 +1,10 @@
+"""试验性比较逐点最近匹配与带连续性约束的图匹配。
+
+维护提示：此脚本用于研究候选线段、地图拓扑、航向和速度惩罚能否减少跳线，
+不是正式固定中心线报告入口。修改下列路径、时间窗和算法权重只影响
+``outputs/环形道/reports/enhanced_map_matching`` 下的诊断结果。
+"""
+
 import heapq
 import math
 import sys
@@ -52,6 +59,8 @@ CONNECTOR_PIECES = {
 
 @dataclass(frozen=True)
 class Candidate:
+    """一个轨迹点在线段上的候选投影及其图拓扑信息，距离单位为米。"""
+
     segment_id: int
     distance_m: float
     signed_distance_m: float
@@ -68,6 +77,7 @@ class Candidate:
 
 
 def lane_group(map_piece: str) -> str:
+    """将地图文件归为主环线、连接片或其他轨道，供跳线统计。"""
     if map_piece in MAIN_LOOP_PIECES:
         return "闭合主行车线"
     if map_piece in CONNECTOR_PIECES:
@@ -76,9 +86,11 @@ def lane_group(map_piece: str) -> str:
 
 
 def build_graph(segments, snap_tolerance_m: float = 3.0):
+    """把距离不超过容差的线段端点吸附为节点，建立无向加权图。"""
     nodes: list[tuple[float, float]] = []
 
     def node_for(x: float, y: float) -> int:
+        """返回容差内已有节点，否则创建新节点。"""
         for i, (nx, ny) in enumerate(nodes):
             if math.hypot(x - nx, y - ny) <= snap_tolerance_m:
                 return i
@@ -100,6 +112,7 @@ def build_graph(segments, snap_tolerance_m: float = 3.0):
 
 
 def all_pairs_shortest_paths(edges: list[list[tuple[int, float]]]) -> np.ndarray:
+    """对每个地图节点运行 Dijkstra，得到米制最短路矩阵。"""
     n = len(edges)
     dist = np.full((n, n), np.inf, dtype=float)
     for source in range(n):
@@ -118,6 +131,7 @@ def all_pairs_shortest_paths(edges: list[list[tuple[int, float]]]) -> np.ndarray
 
 
 def candidate_transition_distance(a: Candidate, b: Candidate, node_dist: np.ndarray) -> float:
+    """计算两个段内候选点经地图拓扑连接的最短沿线距离。"""
     direct = abs(a.offset_m - b.offset_m) if a.segment_id == b.segment_id else np.inf
     a_to = [(a.node_a, a.offset_m), (a.node_b, a.edge_len_m - a.offset_m)]
     b_from = [(b.node_a, b.offset_m), (b.node_b, b.edge_len_m - b.offset_m)]
@@ -131,11 +145,13 @@ def candidate_transition_distance(a: Candidate, b: Candidate, node_dist: np.ndar
 
 
 def angle_diff_abs(a: float, b: float) -> float:
+    """计算无方向线段的最小夹角，因此相反朝向视为同一条线。"""
     diff = abs((a - b + math.pi) % (2.0 * math.pi) - math.pi)
     return min(diff, abs(math.pi - diff))
 
 
 def build_candidates(px, py, segments, segment_nodes, k: int = 10, candidate_margin_m: float = 18.0):
+    """为每个轨迹点保留距最近候选不超过 margin 的前 k 个线段投影。"""
     all_candidates: list[list[Candidate]] = []
     for point_x, point_y in zip(px, py):
         row = []
@@ -187,6 +203,11 @@ def enhanced_match_trajectory_to_map(
     sigma_heading_deg: float = 45.0,
     max_speed_mps: float = 45.0,
 ) -> pd.DataFrame:
+    """用动态规划选择整条轨迹总代价最低的候选序列。
+
+    代价由点线距离、地图步长与实测步长差、航向差、超速和不连通惩罚组成。
+    ``sigma_*`` 控制各项尺度，``max_speed_mps`` 单位为 m/s；这些是试验权重。
+    """
     projection = build_projection(trajectory, pieces)
     segments = build_map_segments(pieces, projection)
     _, graph_edges, segment_nodes = build_graph(segments, snap_tolerance_m=snap_tolerance_m)
@@ -270,6 +291,7 @@ def enhanced_match_trajectory_to_map(
 
 
 def continuity_metrics(matched: pd.DataFrame) -> dict:
+    """统计地图片段/车道组切换以及投影步长、速度的连续性。"""
     dx = matched["proj_x"].diff()
     dy = matched["proj_y"].diff()
     dt = matched.index.to_series().diff().dt.total_seconds().replace(0, np.nan)
@@ -290,6 +312,7 @@ def continuity_metrics(matched: pd.DataFrame) -> dict:
 
 
 def add_xy_to_nearest(matched: pd.DataFrame, pieces, trajectory: pd.DataFrame) -> pd.DataFrame:
+    """给逐点最近匹配补充与增强算法一致的局部 XY 和车道组字段。"""
     projection = build_projection(trajectory, pieces)
     proj_x, proj_y = lonlat_to_xy(matched["proj_lon"].to_numpy(), matched["proj_lat"].to_numpy(), projection)
     raw_x, raw_y = lonlat_to_xy(matched["lon"].to_numpy(), matched["lat"].to_numpy(), projection)
@@ -303,6 +326,7 @@ def add_xy_to_nearest(matched: pd.DataFrame, pieces, trajectory: pd.DataFrame) -
 
 
 def write_csv(path: Path, df: pd.DataFrame) -> None:
+    """格式化时间到毫秒并覆盖写出 UTF-8 BOM CSV。"""
     out = df.reset_index()
     if "time" not in out.columns:
         out = out.rename(columns={out.columns[0]: "time"})
@@ -312,6 +336,7 @@ def write_csv(path: Path, df: pd.DataFrame) -> None:
 
 
 def build_trajectories():
+    """由主站 single LLH 与两条 RTK baseline 构造三车试验轨迹。"""
     base_frame = filter_time_range(load_llh_solution(BASE_SINGLE_POS, status_filter="single"), START, END)
     baselines = {
         "从站1": filter_time_range(load_baseline_solution(BASELINE_1, status_filter="rtk"), START, END),
@@ -325,6 +350,7 @@ def build_trajectories():
 
 
 def main() -> int:
+    """运行最近/增强匹配对照并写出逐历元和汇总 CSV。"""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     pieces = load_electronic_map(MAP_DIR)
     trajectories = build_trajectories()

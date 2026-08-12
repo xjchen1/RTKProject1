@@ -1,3 +1,11 @@
+"""生成环形道三车的 RTKLIB LLH 绝对轨迹候选。
+
+============================== 常用调整区 ==============================
+数据迁移时修改求解器、数据/输出目录和 ``STATIONS``。每项依次为输出标签、
+本车观测、可选基站观测、导航文件和定位模式。主站使用 single；两个从站以
+主站观测为基准使用 kinematic。运行会覆盖 .pos、日志、配置和汇总 JSON。
+"""
+
 import json
 import os
 import subprocess
@@ -34,6 +42,7 @@ STATIONS = [
 
 
 def build_rtk_llh_config(path: Path, pos_mode: str) -> Path:
+    """写出多系统双频 LLH 配置；高程为 WGS84 椭球高。"""
     lines = [
         f"pos1-posmode={pos_mode}",
         "pos1-frequency=l1+l2",
@@ -62,6 +71,10 @@ def build_rtk_llh_config(path: Path, pos_mode: str) -> Path:
 
 
 def solve_station(label: str, obs: Path, base_obs: Optional[Path], nav: Path, pos_mode: str) -> dict:
+    """运行一辆车的 absolute LLH 解算并汇总 Q 状态比例。
+
+    ``base_obs=None`` 时命令只有 obs+nav；否则为 rover obs+base obs+nav。
+    """
     output = RESULT_DIR / f"{label}.pos"
     log = LOG_DIR / f"{label}.log"
     config = LOG_DIR / f"{label}.conf"
@@ -99,6 +112,7 @@ def solve_station(label: str, obs: Path, base_obs: Optional[Path], nav: Path, po
 
 
 def main() -> int:
+    """检查三车输入、执行 ``STATIONS`` 全部任务并写出汇总。"""
     if not ENGINE_BIN.exists():
         raise FileNotFoundError(f"missing solver binary: {ENGINE_BIN}")
     os.chmod(ENGINE_BIN, 0o755)

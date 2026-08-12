@@ -1,3 +1,13 @@
+"""验证环形道单车轨迹点到电子地图的水平最近距离。
+
+常用调整优先通过参数完成：地图、轨迹、时间窗、Q 状态和输出目录。
+``fused`` 用主站 BESTGNSSPOS + ENU baseline 融合从站；``rtk`` 读取 LLH；
+``auto`` 有全套 LLH 时使用，否则回退融合。
+
+本通用验证器可读取全部地图片段，不代表最终报告的固定中心线正式口径；
+正式报告请运行 ``generate_环形道_formal_motion_report.py``。
+"""
+
 import argparse
 import json
 import sys
@@ -42,6 +52,7 @@ DEFAULT_RTK_TRAJECTORIES = {
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构造地图、轨迹来源、时间窗、状态筛选和输出参数。"""
     parser = argparse.ArgumentParser(description="Validate 环形道 trajectories against electronic map pieces")
     parser.add_argument("--map-dir", default=str(DEFAULT_MAP_DIR), help="Directory containing electronic map txt pieces")
     parser.add_argument("--base-log", default=str(DEFAULT_BASE_LOG), help="环形道 main-station NovAtel LOG with BESTGNSSPOSA")
@@ -82,6 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """匹配每条轨迹，输出逐历元 CSV、图表和总览 CSV/JSON。"""
     args = build_parser().parse_args(argv)
     configure_matplotlib()
 
@@ -167,16 +179,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def configure_matplotlib() -> None:
+    """配置中文字体和 ggplot 样式。"""
     plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "SimHei"]
     plt.rcParams["axes.unicode_minus"] = False
     plt.style.use("ggplot")
 
 
 def safe_label(label: str) -> str:
+    """把不适合文件名的字符替换为下划线。"""
     return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in label)
 
 
 def resolve_rtk_trajectories(args) -> List[tuple[str, Path]]:
+    """根据来源模式解析 ``LABEL=PATH`` 或默认三车 LLH 文件。"""
     if args.trajectory_source == "fused":
         return []
 
@@ -200,6 +215,7 @@ def resolve_rtk_trajectories(args) -> List[tuple[str, Path]]:
 
 
 def write_matched_csv(report_dir: Path, label: str, matched: pd.DataFrame) -> Path:
+    """把时间索引格式化到毫秒并覆盖写出 UTF-8 BOM CSV。"""
     out = matched.reset_index()
     out["time"] = out["time"].dt.strftime("%Y-%m-%d %H:%M:%S.%f").str[:-3]
     path = report_dir / f"{label}_matched_points.csv"

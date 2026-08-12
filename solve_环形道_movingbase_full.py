@@ -1,3 +1,11 @@
+"""重算环形道主站到两个从站的全程 moving-base ENU baseline。
+
+============================== 常用调整区 ==============================
+换数据时修改 ``ENGINE_BIN``、``DATA_DIR``、四个 RINEX 路径、起止时间和
+``BASELINES`` 车辆组合。日期格式为 YYYY/MM/DD，时间为 HH:MM:SS。
+运行会覆盖对应 .dat、.log、.conf 和汇总 JSON；baseline 方向为 base→rover。
+"""
+
 import json
 import os
 import subprocess
@@ -38,6 +46,11 @@ BASELINES = [
 
 
 def build_config(path: Path) -> Path:
+    """写出本实验锁定的 GPS 双频 moving-base ENU 配置。
+
+    当前 ``navsys=1`` 只启用 GPS，模糊度采用 fix-and-hold；这些值会影响
+    正式解算结果，不应仅为了让结果“更好看”而随意修改。
+    """
     lines = [
         "pos1-posmode=movingbase",
         "pos1-frequency=l1+l2",
@@ -66,6 +79,7 @@ def build_config(path: Path) -> Path:
 
 
 def solve_baseline(label: str, rover_obs: Path) -> dict:
+    """解算一组主从站并返回历元、Q 比例和三维 baseline 长度摘要。"""
     output = RESULT_DIR / f"{label}.dat"
     log = LOG_DIR / f"{label}.log"
     config = LOG_DIR / f"{label}.conf"
@@ -119,6 +133,7 @@ def solve_baseline(label: str, rover_obs: Path) -> dict:
 
 
 def main() -> int:
+    """校验全部输入，依次重算两个从站并覆盖写出汇总 JSON。"""
     if not ENGINE_BIN.exists():
         raise FileNotFoundError(f"missing solver binary: {ENGINE_BIN}")
     os.chmod(ENGINE_BIN, 0o755)
