@@ -4,6 +4,10 @@
 1. 将试验时段图替换为三车独立 Doppler 速度图；
 2. 将 Doppler 观测方程和水平速度公式移到“算法与数学模型”；
 3. 将基线图替换为基线长度与 Doppler 速度图。
+
+维护提示：这是旧报告的定稿修订工具，不是当前正式报告主入口。它把 DOCX
+当作 ZIP 直接替换 ``word/document.xml``、image1 和 image25；源文件只读，
+输出写入新的 ``legacy_finalize.docx``。路径和段落首句必须与模板精确匹配。
 """
 
 from __future__ import annotations
@@ -45,10 +49,12 @@ FORMULA_PARAGRAPH_STARTS = (
 
 
 def _paragraph_text(paragraph: etree._Element) -> str:
+    """拼接 Word 段落内所有 ``w:t`` 文本节点。"""
     return "".join(paragraph.xpath(".//w:t/text()", namespaces=NS))
 
 
 def _find_single_paragraph(paragraphs: list[etree._Element], start: str) -> etree._Element:
+    """按首句查找唯一段落；零个或多个都报错，防止改错模板位置。"""
     matches = [paragraph for paragraph in paragraphs if _paragraph_text(paragraph).startswith(start)]
     if len(matches) != 1:
         raise RuntimeError(f"期望唯一段落以 {start!r} 开头，实际找到 {len(matches)} 个")
@@ -56,6 +62,7 @@ def _find_single_paragraph(paragraphs: list[etree._Element], start: str) -> etre
 
 
 def _replace_paragraph_text(paragraph: etree._Element, text: str) -> None:
+    """把新文本写入首个文本节点，并清空该段其余文本节点。"""
     text_nodes = paragraph.xpath(".//w:t", namespaces=NS)
     if not text_nodes:
         raise RuntimeError("目标段落不包含文本节点")
@@ -65,6 +72,7 @@ def _replace_paragraph_text(paragraph: etree._Element, text: str) -> None:
 
 
 def _updated_document_xml(document_xml: bytes) -> bytes:
+    """更新说明文本并把 Doppler 公式段移动到第 4 节之前。"""
     parser = etree.XMLParser(remove_blank_text=False)
     root = etree.fromstring(document_xml, parser=parser)
     body = root.find("w:body", namespaces=NS)
@@ -92,6 +100,7 @@ def _updated_document_xml(document_xml: bytes) -> bytes:
 
 
 def _copy_zip_entry(target: ZipFile, info: ZipInfo, data: bytes) -> None:
+    """复制 ZIP 条目数据和元信息，尽量保留原 DOCX 包结构。"""
     copied = ZipInfo(info.filename, date_time=info.date_time)
     copied.compress_type = info.compress_type
     copied.comment = info.comment
@@ -104,6 +113,7 @@ def _copy_zip_entry(target: ZipFile, info: ZipInfo, data: bytes) -> None:
 
 
 def build_report() -> Path:
+    """校验源和两张图片，创建新的修订 DOCX 并返回路径。"""
     for path in (SOURCE_DOCX, SCOPE_FIGURE, BASELINE_FIGURE):
         if not path.is_file():
             raise FileNotFoundError(path)

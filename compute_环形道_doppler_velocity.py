@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Estimate GPS L1 Doppler speed and compare with position-difference speed.
+"""估计三车 GPS L1 Doppler 速度，并与位置差分速度比较。
 
-The script uses RINEX D1C observations and GPS broadcast ephemeris. Receiver
-positions are only used as approximate linearization points for line-of-sight
-geometry; the velocity is estimated from Doppler by least squares per epoch.
+脚本使用 RINEX D1C/S1C 和 GPS 广播星历。已有接收机位置只提供视线几何的
+线性化点，速度与接收机钟漂由每个历元的 Doppler 方程最小二乘独立求解。
+
+常用调整区：``START/END`` 为正式时间窗；``OBS_FILES``、``GPS_NAV`` 和三类
+结果路径可随数据位置调整。SNR 30 dB-Hz、仰角 15°、至少 5 颗卫星是当前
+质量门槛，修改会改变有效率和速度统计口径。
 """
 
 from __future__ import annotations
@@ -58,6 +61,7 @@ SPEED_CSV = {
     "从站2": REPORT_DIR / "从站2_速度时间序列.csv",
 }
 
+# GPS 广播星历模型常量：MU(m³/s²)、地球自转角速度(rad/s)、光速(m/s)。
 MU = 3.986005e14
 OMEGA_E = 7.2921151467e-5
 C = 299792458.0
@@ -68,17 +72,21 @@ GPS_EPOCH = pd.Timestamp("1980-01-06 00:00:00")
 
 @dataclass
 class Eph:
+    """单颗 GPS 卫星的一组广播星历：卫星号、参考时刻和数值字段。"""
+
     sv: str
     toc: pd.Timestamp
     values: dict[str, float]
 
 
 def gps_tow(timestamp: pd.Timestamp) -> float:
+    """将时间转换为 GPS 周内秒，范围为 ``[0, 604800)``。"""
     seconds = (timestamp - GPS_EPOCH).total_seconds()
     return seconds % 604800.0
 
 
 def wrap_gps_seconds(seconds: float) -> float:
+    """把星历时间差归一到正负半周，处理周界回绕。"""
     if seconds > 302400.0:
         seconds -= 604800.0
     elif seconds < -302400.0:
@@ -87,6 +95,7 @@ def wrap_gps_seconds(seconds: float) -> float:
 
 
 def build_eph_index(nav_path: Path) -> dict[str, list[Eph]]:
+    """读取导航文件，按卫星号建立按 toc 排序的广播星历索引。"""
     nav = gr.load(nav_path)
     eph_by_sv: dict[str, list[Eph]] = {}
     frame = nav.to_dataframe().reset_index()
@@ -100,6 +109,7 @@ def build_eph_index(nav_path: Path) -> dict[str, list[Eph]]:
 
 
 def select_eph(records: list[Eph], tow: float) -> Eph | None:
+    """选择 Toe 与历元最近且相差不超过 4 小时的星历。"""
     if not records:
         return None
     best = None
@@ -118,6 +128,7 @@ def select_eph(records: list[Eph], tow: float) -> Eph | None:
 
 
 def solve_kepler(mean_anomaly: float, eccentricity: float) -> float:
+    """固定迭代 12 次求偏近点角，角度单位为弧度。"""
     eccentric_anomaly = mean_anomaly
     for _ in range(12):
         eccentric_anomaly = mean_anomaly + eccentricity * math.sin(eccentric_anomaly)
@@ -125,6 +136,7 @@ def solve_kepler(mean_anomaly: float, eccentricity: float) -> float:
 
 
 def satellite_position_ecef(eph: Eph, tow: float) -> np.ndarray:
+    """按 GPS 广播星历模型计算卫星 ECEF 位置（米）。"""
     v = eph.values
     toe = v["Toe"]
     tk = wrap_gps_seconds(tow - toe)
@@ -164,10 +176,12 @@ def satellite_position_ecef(eph: Eph, tow: float) -> np.ndarray:
 
 
 def satellite_velocity_ecef(eph: Eph, tow: float) -> np.ndarray:
+    """用前后 0.5 秒中心差分计算卫星 ECEF 速度（m/s）。"""
     return (satellite_position_ecef(eph, tow + 0.5) - satellite_position_ecef(eph, tow - 0.5))
 
 
 def satellite_clock_drift_mps(eph: Eph, tow: float) -> float:
+    """将广播钟漂从 s/s 乘光速换算为等效距离率（m/s）。"""
     toc_tow = gps_tow(eph.toc)
     dt = wrap_gps_seconds(tow - toc_tow)
     drift_sps = eph.values.get("SVclockDrift", 0.0) + 2.0 * eph.values.get("SVclockDriftRate", 0.0) * dt
@@ -175,6 +189,7 @@ def satellite_clock_drift_mps(eph: Eph, tow: float) -> float:
 
 
 def ecef_to_enu_velocity(vxyz: np.ndarray, lat_deg: float, lon_deg: float) -> np.ndarray:
+    """将 ECEF 三分量旋转为接收机位置处的 East/North/Up。"""
     lat = math.radians(lat_deg)
     lon = math.radians(lon_deg)
     sin_lat = math.sin(lat)
@@ -192,6 +207,7 @@ def ecef_to_enu_velocity(vxyz: np.ndarray, lat_deg: float, lon_deg: float) -> np
 
 
 def elevation_deg(receiver_xyz: np.ndarray, sat_xyz: np.ndarray, lat_deg: float, lon_deg: float) -> float:
+    """根据单位视线向量的 Up 分量计算卫星仰角（度）。"""
     los = sat_xyz - receiver_xyz
     los /= np.linalg.norm(los)
     enu_los = ecef_to_enu_velocity(los, lat_deg, lon_deg)
@@ -204,6 +220,12 @@ def estimate_doppler_velocity(
     position_llh: pd.DataFrame,
     eph_by_sv: dict[str, list[Eph]],
 ) -> pd.DataFrame:
+    """逐历元最小二乘估计接收机 ECEF 速度和钟漂。
+
+    观测方程右端综合卫星沿视线速度、L1 波长×Doppler 与卫星钟漂。设计矩阵
+    四个未知数为接收机 XYZ 速度和接收机钟漂，因此至少保留 5 颗合格卫星；
+    秩小于 4 或卫星不足时输出 NaN 速度而不终止整车处理。
+    """
     obs = gr.load(obs_path, use="G", meas=["D1C", "S1C"])
     rows = []
     positions = position_llh[["lat", "lon", "h"]].copy()
@@ -268,6 +290,7 @@ def estimate_doppler_velocity(
 
 
 def build_position_trajectories() -> dict[str, pd.DataFrame]:
+    """构造 Doppler 视线几何所需的三车近似 LLH 轨迹。"""
     base = filter_time_range(load_llh_solution(BASE_SINGLE_POS, status_filter="single"), START, END)
     baseline1 = filter_time_range(load_baseline_solution(BASELINE_1, status_filter="rtk"), START, END)
     baseline2 = filter_time_range(load_baseline_solution(BASELINE_2, status_filter="rtk"), START, END)
@@ -279,6 +302,7 @@ def build_position_trajectories() -> dict[str, pd.DataFrame]:
 
 
 def write_speed_outputs(doppler_by_vehicle: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """对齐位置差分与 Doppler 速度，写逐车明细和总览统计。"""
     rows = []
     for vehicle, doppler in doppler_by_vehicle.items():
         diff_speed = pd.read_csv(SPEED_CSV[vehicle])
@@ -317,6 +341,7 @@ def write_speed_outputs(doppler_by_vehicle: dict[str, pd.DataFrame]) -> pd.DataF
 
 
 def add_speed_stage_boundaries(ax) -> None:
+    """在图上标出当前锁定的 50/80 km/h 阶段起始时刻。"""
     boundaries = [
         ("2026-04-16 07:26:17", "50 km/h阶段开始"),
         ("2026-04-16 07:37:51", "80 km/h阶段开始"),
@@ -329,6 +354,7 @@ def add_speed_stage_boundaries(ax) -> None:
 
 
 def plot_comparison() -> Path:
+    """绘制三车原始/5 历元中值速度对比并返回图片路径。"""
     plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "SimHei"]
     plt.rcParams["axes.unicode_minus"] = False
     FIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -357,6 +383,7 @@ def plot_comparison() -> Path:
 
 
 def main() -> int:
+    """建立星历索引、估计三车速度、写 CSV 并生成比较图。"""
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     eph_by_sv = build_eph_index(GPS_NAV)
     trajectories = build_position_trajectories()

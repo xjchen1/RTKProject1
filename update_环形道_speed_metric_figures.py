@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Create speed-role figures used for the revised circular-track report."""
+"""重绘正式报告中涉及 Doppler 速度角色的两张修订图片。
+
+本脚本读取既有位置、baseline、异常明细和投影速度结果，并重新计算 07:00–
+07:45 的 Doppler 速度；它不重新运行 RTKLIB。常用调整区为全时段/正式时段、
+输入输出目录和阶段标记。输出图片会覆盖 reports 目录中的同名修订图。
+"""
 
 from __future__ import annotations
 
@@ -41,11 +46,13 @@ REVISION_OUTPUT_DIR = ROOT / "outputs" / "环形道" / "reports"
 
 
 def configure_matplotlib() -> None:
+    """配置中文字体和负号显示。"""
     plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "SimHei"]
     plt.rcParams["axes.unicode_minus"] = False
 
 
 def build_full_trajectories() -> dict[str, pd.DataFrame]:
+    """构造 07:00 至正式结束的三车位置轨迹。"""
     base = filter_time_range(load_llh_solution(report.BASE_SINGLE_POS, status_filter="single"), FULL_START, FORMAL_END)
     baseline1 = filter_time_range(load_baseline_solution(report.BASELINE_1, status_filter="rtk"), FULL_START, FORMAL_END)
     baseline2 = filter_time_range(load_baseline_solution(report.BASELINE_2, status_filter="rtk"), FULL_START, FORMAL_END)
@@ -57,6 +64,7 @@ def build_full_trajectories() -> dict[str, pd.DataFrame]:
 
 
 def compute_full_doppler(trajectories: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """临时扩展 Doppler 模块时间窗，计算后在 finally 中恢复全局值。"""
     old_start, old_end = dop.START, dop.END
     dop.START = FULL_START
     dop.END = FORMAL_END
@@ -73,13 +81,18 @@ def compute_full_doppler(trajectories: dict[str, pd.DataFrame]) -> dict[str, pd.
 
 
 def load_projected_speed(vehicle: str) -> pd.DataFrame:
+    """读取某车电子地图投影速度 CSV 并建立有序时间索引。"""
     data = pd.read_csv(MAP_REPORT_DIR / f"{vehicle}_电子地图投影后速度时间序列.csv")
     data["time"] = pd.to_datetime(data["time"])
     return data.set_index("time").sort_index()
 
 
 def load_persistent_intervals() -> dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]]:
-    """Load automatically detected persistent intervals for diagnostic figures."""
+    """严格读取自动识别的持续异常区间，供诊断图叠加色带。
+
+    缺文件或空文件返回三车空列表；字段、车辆、时间或区间方向不合法时报告
+    精确 CSV 行号，避免静默画错异常色带。
+    """
     detail_path = report.ANOMALY_REPORT_DIR / "环形道_正式运动段_全部异常段明细.csv"
     vehicles = ("主站", "从站1", "从站2")
     empty_intervals = {vehicle: [] for vehicle in vehicles}
@@ -138,6 +151,7 @@ def load_persistent_intervals() -> dict[str, list[tuple[pd.Timestamp, pd.Timesta
 
 
 def add_time_marks(ax) -> None:
+    """标出准备段、正式段、里程零点和 50/80 km/h 阶段边界。"""
     prep_start = pd.Timestamp(report.PREP_START)
     prep_end = pd.Timestamp(report.PREP_END)
     formal_start = pd.Timestamp(FORMAL_START)
@@ -152,7 +166,7 @@ def add_time_marks(ax) -> None:
 
 
 def build_vehicle_doppler_plot_series(doppler_by_vehicle: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """Return one smoothed Doppler-speed series per vehicle without aggregation."""
+    """返回三车各自的 5 历元中值 Doppler 速度，不做跨车聚合。"""
     return pd.concat(
         [
             doppler_by_vehicle[vehicle]["doppler_speed_kmh"]
@@ -166,6 +180,7 @@ def build_vehicle_doppler_plot_series(doppler_by_vehicle: dict[str, pd.DataFrame
 
 
 def plot_scope_with_doppler(loop: dict, trajectories: dict[str, pd.DataFrame], doppler_by_vehicle: dict[str, pd.DataFrame]) -> Path:
+    """绘制三车 Doppler 时段与固定中心线共同零点。"""
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
     fig, axes = plt.subplots(2, 1, figsize=(15, 9), gridspec_kw={"height_ratios": [1.35, 1.0]})
 
@@ -217,6 +232,7 @@ def plot_scope_with_doppler(loop: dict, trajectories: dict[str, pd.DataFrame], d
 
 
 def plot_baseline_length_with_doppler(doppler_by_vehicle: dict[str, pd.DataFrame]) -> Path:
+    """绘制两组 RTK/地图基线长度并叠加对应车辆 Doppler 速度。"""
     fig, axes = plt.subplots(2, 1, figsize=(15, 8.5), sharex=True)
     colors = {"主站": "#0057b8", "从站1": "#ff7f0e", "从站2": "#2ca02c"}
     intervals_by_vehicle = load_persistent_intervals()
@@ -255,6 +271,7 @@ def plot_baseline_length_with_doppler(doppler_by_vehicle: dict[str, pd.DataFrame
 
 
 def main() -> int:
+    """生成两张修订图并打印输出路径。"""
     configure_matplotlib()
     REVISION_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     electronic_map_pieces = load_electronic_map(report.MAP_DIR)
