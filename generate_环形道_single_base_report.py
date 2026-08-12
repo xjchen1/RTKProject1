@@ -1,3 +1,14 @@
+"""生成早期单基站环形道报告的历史脚本。
+
+维护提示：不要用本文件生成当前最终正式报告。当前正式入口是
+``generate_环形道_formal_motion_report.py``；正式流程只复用本文件的
+``build_main_loop()`` 和 ``project_to_loop()``。直接运行会按旧的 07:00 起算、
+全部地图片和车道切换口径覆盖旧 Markdown、Word、CSV 和图片。
+
+下方 ``START/END``、``MAIN_LOOP_PIECES``、``CONNECTOR_PIECES``、``STAGES``
+和输出目录均为历史复现配置，不应用于调整当前正式报告。
+"""
+
 import json
 import math
 import sys
@@ -70,6 +81,7 @@ STAGES = [
 
 
 def main() -> int:
+    """按旧口径重建地图、基线、车道、弧长和报告全部产物。"""
     configure_matplotlib()
     for path in [MAP_REPORT_DIR, BASELINE_REPORT_DIR, MAP_FIGURE_DIR, BASELINE_FIGURE_DIR]:
         path.mkdir(parents=True, exist_ok=True)
@@ -236,16 +248,19 @@ def main() -> int:
 
 
 def configure_matplotlib() -> None:
+    """配置历史报告使用的中文字体和绘图样式。"""
     plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "SimHei"]
     plt.rcParams["axes.unicode_minus"] = False
     plt.style.use("ggplot")
 
 
 def safe_label(label: str) -> str:
+    """把标签转换为可用于历史输出文件名的文本。"""
     return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in label)
 
 
 def write_csv(path: Path, df: pd.DataFrame) -> None:
+    """格式化时间索引并覆盖写出 UTF-8 BOM CSV。"""
     out = df.reset_index()
     if "time" not in out.columns:
         out = out.rename(columns={out.columns[0]: "time"})
@@ -254,12 +269,14 @@ def write_csv(path: Path, df: pd.DataFrame) -> None:
 
 
 def read_optional_csv(path: Path) -> pd.DataFrame:
+    """读取可选 CSV；文件不存在时返回空表。"""
     if path.exists():
         return pd.read_csv(path)
     return pd.DataFrame()
 
 
 def lane_group(map_piece: str) -> str:
+    """按旧规则把地图片分为主环线、连接片和其他轨道。"""
     if map_piece in MAIN_LOOP_PIECES:
         return "闭合主行车线"
     if map_piece in CONNECTOR_PIECES:
@@ -268,6 +285,7 @@ def lane_group(map_piece: str) -> str:
 
 
 def build_lane_summary(matched: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """按车辆和旧车道分组统计命中历元及距离指标。"""
     rows = []
     for label, df in matched.items():
         groups = df["map_piece"].map(lane_group)
@@ -292,6 +310,7 @@ def build_lane_summary(matched: dict[str, pd.DataFrame]) -> pd.DataFrame:
 
 
 def build_lane_transition_summary(matched: dict[str, pd.DataFrame], min_epochs: int = 5) -> pd.DataFrame:
+    """汇总至少持续 ``min_epochs`` 的旧车道分组切换区段。"""
     rows = []
     for label, df in matched.items():
         vehicle = label.replace(" O_N框架moving_base_RTK轨迹", "").replace(" O_N single轨迹", "")
@@ -320,6 +339,7 @@ def build_lane_transition_summary(matched: dict[str, pd.DataFrame], min_epochs: 
 
 
 def plot_lane_group_timeline(matched: dict[str, pd.DataFrame], path: Path) -> None:
+    """绘制旧车道组随时间变化图，仅供历史结果复现。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     color_map = {
         "闭合主行车线": "#1f77b4",
@@ -350,6 +370,7 @@ def build_arc_outputs(
     matched: dict[str, pd.DataFrame],
     baselines: dict[str, pd.DataFrame],
 ) -> pd.DataFrame:
+    """按旧重算闭环里程生成弧长和沿线差产物，仅供历史结果复现。"""
     loop = build_main_loop(pieces)
     rows = []
     for rover, label in {
@@ -436,6 +457,11 @@ def build_arc_outputs(
 
 
 def build_main_loop(pieces) -> dict:
+    """从两个指定地图片构造闭合固定轨道中心线。
+
+    片段按连续端点方向拼接，转换到局部东/北米制坐标并计算每点累计几何
+    里程；末点到首点作为闭合段。当前正式流程仍复用此几何构造函数。
+    """
     p1 = next(piece for piece in pieces if piece.name == "1zT3合并总(无属性版)_pos_Pieces.txt")
     p2 = next(piece for piece in pieces if piece.name == "new_2Z-T1-合并终(无属性版)_pos2_Pieces.txt")
     lon = np.concatenate([p1.lon, p2.lon[1:]])
@@ -460,6 +486,11 @@ def build_main_loop(pieces) -> dict:
 
 
 def project_to_loop(loop: dict, lon: np.ndarray, lat: np.ndarray):
+    """把经纬度点投影到闭合中心线，返回里程、距离和投影经纬度。
+
+    对所有有限线段计算截断最近点并选择最小距离；里程/距离单位为米。
+    正式流程只复用投影几何，不沿用本历史脚本的报告统计口径。
+    """
     px, py = lonlat_to_xy(lon, lat, loop["projection"])
     arc = np.zeros(len(px), dtype=float)
     distance = np.zeros(len(px), dtype=float)
@@ -493,6 +524,7 @@ def project_to_loop(loop: dict, lon: np.ndarray, lat: np.ndarray):
 
 
 def plot_start_end(pieces, base_matched, rover_matched, title: str, path: Path) -> None:
+    """绘制主从站匹配轨迹的起终点示意图。"""
     common = base_matched.join(rover_matched, how="inner", lsuffix="_base", rsuffix="_rover")
     start = common.iloc[0]
     end = common.iloc[-1]
@@ -519,6 +551,7 @@ def plot_start_end(pieces, base_matched, rover_matched, title: str, path: Path) 
 
 
 def plot_lane_switch_concept(path: Path) -> None:
+    """绘制旧车道切换概念图，仅供历史报告复现。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=(10, 6))
     ax.set_xlim(0, 10)
@@ -553,6 +586,7 @@ def plot_lane_switch_concept(path: Path) -> None:
 
 
 def plot_map_matching_principle(path: Path) -> None:
+    """绘制点到线段最近投影原理示意图。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=(10, 6))
     ax.set_xlim(0, 10)
@@ -588,6 +622,7 @@ def plot_map_matching_principle(path: Path) -> None:
 
 
 def plot_rtk_principle(path: Path) -> None:
+    """绘制 RTK 基线向量与地图参考向量概念图。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=(11, 7))
     ax.set_xlim(0, 10)
@@ -648,6 +683,7 @@ def plot_rtk_principle(path: Path) -> None:
 
 
 def draw_flowchart(path: Path, title: str, nodes: list[dict], arrows: list[tuple], figsize=(12, 7)) -> None:
+    """按节点与箭头配置绘制通用流程图并保存。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=figsize)
     ax.set_xlim(0, 10)
@@ -722,6 +758,7 @@ def draw_flowchart(path: Path, title: str, nodes: list[dict], arrows: list[tuple
 
 
 def plot_map_matching_flow(path: Path) -> None:
+    """生成历史地图匹配流程图。"""
     nodes = [
         {"text": "输入电子地图\n多轨道片折线", "xy": (1.2, 4.2), "kind": "io", "face": "#e8f4ff"},
         {"text": "输入.O/.N\n后处理轨迹", "xy": (1.2, 2.8), "kind": "io", "face": "#e8f4ff"},
@@ -735,6 +772,7 @@ def plot_map_matching_flow(path: Path) -> None:
 
 
 def plot_rtk_flow(path: Path) -> None:
+    """生成历史 RTK 验证流程图。"""
     nodes = [
         {"text": "输入主站.O/.N\n从站.O/.N", "xy": (1.15, 3.5), "w": 2.0, "kind": "io", "face": "#e8f4ff"},
         {"text": "同步同历元\n同卫星观测", "xy": (3.1, 3.5), "w": 1.9, "face": "#fff7e6"},
@@ -747,6 +785,7 @@ def plot_rtk_flow(path: Path) -> None:
 
 
 def plot_moving_base_flow(path: Path) -> None:
+    """生成 moving-base 处理流程图。"""
     nodes = [
         {"text": "主站运动观测\n从站运动观测", "xy": (1.1, 3.5), "w": 2.0, "kind": "io", "face": "#e8f4ff"},
         {"text": "moving base\n相对定位模型", "xy": (3.1, 3.5), "w": 1.9, "face": "#fff7e6"},
@@ -759,6 +798,7 @@ def plot_moving_base_flow(path: Path) -> None:
 
 
 def plot_overall_relationship(path: Path) -> None:
+    """生成旧报告数据关系总览图。"""
     nodes = [
         {"text": "主站single轨迹", "xy": (1.1, 4.9), "w": 1.85, "kind": "io", "face": "#e8f4ff"},
         {"text": "moving base\n相对基线", "xy": (1.1, 3.5), "w": 1.85, "kind": "io", "face": "#e8f4ff"},
@@ -775,31 +815,37 @@ def plot_overall_relationship(path: Path) -> None:
 
 
 def rmse(values) -> float:
+    """计算 RMSE。"""
     arr = np.asarray(values, dtype=float)
     arr = arr[np.isfinite(arr)]
     return float(math.sqrt(float(np.mean(arr * arr)))) if len(arr) else float("nan")
 
 
 def percentile(values, q: float) -> float:
+    """计算第 q 百分位。"""
     arr = np.asarray(values, dtype=float)
     arr = arr[np.isfinite(arr)]
     return float(np.percentile(arr, q)) if len(arr) else float("nan")
 
 
 def pct(values, limit: float) -> float:
+    """计算绝对值不超过 ``limit`` 的百分比。"""
     s = pd.to_numeric(values, errors="coerce").dropna()
     return float((s <= limit).sum() / len(s) * 100.0) if len(s) else float("nan")
 
 
 def f3(value) -> str:
+    """将数值格式化为 3 位小数。"""
     return f"{float(value):.3f}"
 
 
 def f2(value) -> str:
+    """将数值格式化为 2 位小数。"""
     return f"{float(value):.2f}%"
 
 
 def map_row(summary: pd.Series) -> list[str]:
+    """把旧地图摘要行转换为 Markdown 表格文本。"""
     return [
         summary["label"],
         str(int(summary["epochs"])),
@@ -814,6 +860,7 @@ def map_row(summary: pd.Series) -> list[str]:
 
 
 def status_text(summary: pd.Series) -> str:
+    """根据旧阈值生成文字状态。"""
     label = summary["label"]
     if label.startswith("主站 O_N"):
         return "Single 100.00%"
@@ -821,6 +868,7 @@ def status_text(summary: pd.Series) -> str:
 
 
 def markdown_table(headers: list[str], rows: list[list[str]]) -> str:
+    """由表头和行构造 Markdown 表格。"""
     text = ["| " + " | ".join(headers) + " |", "| " + " | ".join(["---"] * len(headers)) + " |"]
     text.extend("| " + " | ".join(row) + " |" for row in rows)
     return "\n".join(text)
@@ -840,6 +888,7 @@ def build_report(
     matched: dict[str, pd.DataFrame],
     validations: dict[str, pd.DataFrame],
 ) -> str:
+    """拼装并覆盖写出旧口径报告正文所需的 Markdown 文本。"""
     main = map_summary.set_index("label")
     base = main.loc["主站 O_N single轨迹"]
     rover1 = main.loc["从站1 O_N框架moving_base_RTK轨迹"]
@@ -1348,6 +1397,7 @@ def build_report(
 
 
 def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
+    """把本脚本生成的有限 Markdown 子集转换为 DOCX。"""
     document = Document()
     base_dir = markdown_path.parent
     lines = markdown_path.read_text(encoding="utf-8").splitlines()
@@ -1410,6 +1460,7 @@ def markdown_to_docx(markdown_path: Path, docx_path: Path) -> None:
 
 
 def add_table(document: Document, table_lines: list[str]) -> None:
+    """把 Markdown 表格行添加为 Word 表格。"""
     if len(table_lines) < 2:
         return
     rows = []
