@@ -1,3 +1,10 @@
+"""把普通轨迹或 RTKLIB 解算结果导出为 Google Earth KML。
+
+输入可以是经纬度轨迹、ECEF XYZ 轨迹、RTKLIB LLH 结果，或相对某个
+原点的 ENU baseline 结果。模块负责格式识别、状态筛选、坐标转换、按时间/
+空间断点分段和 KML 写出。KML 坐标顺序始终为 ``lon,lat,alt``。
+"""
+
 import math
 from datetime import datetime
 from pathlib import Path
@@ -7,6 +14,7 @@ from xml.sax.saxutils import escape
 from .trajectory import is_ecef_track_file, load_ecef_track, load_track
 
 
+# WGS84 椭球常量；ECEF、ENU 和高程的长度单位统一为米。
 WGS84_A = 6378137.0
 WGS84_F = 1.0 / 298.257223563
 WGS84_E2 = WGS84_F * (2.0 - WGS84_F)
@@ -17,6 +25,7 @@ TimedStatusCoordinate = Tuple[datetime, float, float, float, str]
 StatusSegment = Tuple[str, List[Tuple[float, float, float]]]
 
 
+# RTKLIB Q 状态与 KML 样式映射。KML 颜色采用 aabbggrr 顺序。
 STATUS_MAP = {"fix": 1, "float": 2, "single": 5}
 Q_TO_STATUS = {1: "fix", 2: "float", 5: "single"}
 STATUS_STYLES = {
@@ -35,6 +44,12 @@ def load_track_for_kml(
     origin_alt: float = 0.0,
     status_filter: str = "all",
 ) -> List[Tuple[float, float, float]]:
+    """自动读取轨迹并统一返回 ``(lon, lat, alt)`` 坐标。
+
+    ``input_format`` 可强制为普通 ``track`` 或 RTK 解算 ``rtk``。ENU 解算
+    是相对坐标，必须提供原点纬度、经度和可选高程；LLH/ECEF 不需要原点。
+    ``status_filter`` 仅筛选 RTKLIB Q 状态，过滤后少于 2 点会报错。
+    """
     if input_format not in {"auto", "track", "rtk"}:
         raise ValueError("input_format must be one of: auto, track, rtk")
     if status_filter not in {"all", "fix", "float", "single"}:
@@ -59,10 +74,16 @@ def load_track_for_kml(
 
 
 def is_rtk_solution_file(path: str) -> bool:
+    """判断文件能否识别为 RTKLIB ENU 或 LLH 解算结果。"""
     return detect_rtk_solution_kind(path) is not None
 
 
 def detect_rtk_solution_kind(path: str) -> Optional[str]:
+    """识别 RTKLIB 结果坐标类型，返回 ``enu``、``llh`` 或 ``None``。
+
+    优先读取百分号表头；没有描述表头时，用日期/时间列和坐标数值范围推断。
+    因启发式判断无法覆盖任意自定义格式，重要数据建议保留 RTKLIB 原表头。
+    """
     raw_lines = Path(path).read_text(encoding="utf-8").splitlines()
     for raw_line in raw_lines:
         line = raw_line.strip().lower()
@@ -95,6 +116,7 @@ def detect_rtk_solution_kind(path: str) -> Optional[str]:
 
 
 def _iter_solution_rows(path: str):
+    """逐行产生满足日期、时间、三坐标和 Q 状态结构的 RTKLIB 字段。"""
     for raw_line in Path(path).read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("%"):
@@ -115,6 +137,7 @@ def _iter_solution_rows(path: str):
 
 
 def _iter_solution_rows_with_dt(path: str):
+    """在有效 RTKLIB 行上继续解析时间，产生 ``(datetime, fields)``。"""
     for parts in _iter_solution_rows(path):
         try:
             dt = datetime.strptime(f"{parts[0]} {parts[1]}", "%Y/%m/%d %H:%M:%S.%f")
@@ -130,6 +153,11 @@ def load_rtk_solution_for_kml(
     origin_alt: float = 0.0,
     status_filter: str = "all",
 ) -> List[Tuple[float, float, float]]:
+    """将 ENU baseline 叠加到 LLH 原点并返回 KML 坐标。
+
+    E/N/U 分别指东、北、天，单位为米。计算路径为原点 LLH → ECEF，
+    ENU 旋转并平移到 ECEF，再转回经纬高。
+    """
     x0, y0, z0 = geodetic_to_ecef(origin_lon, origin_lat, origin_alt)
 
     coordinates: List[Tuple[float, float, float]] = []
@@ -154,6 +182,7 @@ def load_rtk_solution_for_kml(
 
 
 def load_llh_solution_for_kml(path: str, status_filter: str = "all") -> List[Tuple[float, float, float]]:
+    """读取 RTKLIB LLH 结果，并把 ``lat,lon,h`` 调整为 KML 所需顺序。"""
     coordinates: List[Tuple[float, float, float]] = []
     for parts in _iter_solution_rows(path):
         try:
@@ -182,6 +211,11 @@ def load_track_segments_for_kml(
     break_gap_sec: float = 2.0,
     break_distance_m: float = 200.0,
 ) -> List[List[Tuple[float, float, float]]]:
+    """读取轨迹并按时间间隔或空间跳变拆分为多条 KML 线段。
+
+    ``break_gap_sec`` 单位为秒，``break_distance_m`` 单位为米；设为不大于
+    0 可关闭对应断点规则。普通无时间轨迹不会拆分。
+    """
     if input_format not in {"auto", "track", "rtk"}:
         raise ValueError("input_format must be one of: auto, track, rtk")
 
@@ -208,6 +242,7 @@ def load_track_status_segments_for_kml(
     break_gap_sec: float = 2.0,
     break_distance_m: float = 200.0,
 ) -> List[StatusSegment]:
+    """读取 RTK 结果，并同时按断点和 Q 状态变化拆分着色线段。"""
     if input_format not in {"auto", "track", "rtk"}:
         raise ValueError("input_format must be one of: auto, track, rtk")
     if status_filter not in {"all", "fix", "float", "single"}:
@@ -233,6 +268,7 @@ def load_rtk_solution_entries_for_kml(
     origin_alt: float = 0.0,
     status_filter: str = "all",
 ) -> List[TimedCoordinate]:
+    """读取 ENU 解算并保留时间，供断点检测使用。"""
     x0, y0, z0 = geodetic_to_ecef(origin_lon, origin_lat, origin_alt)
 
     entries: List[TimedCoordinate] = []
@@ -256,6 +292,7 @@ def load_rtk_solution_entries_for_kml(
 
 
 def load_llh_solution_entries_for_kml(path: str, status_filter: str = "all") -> List[TimedCoordinate]:
+    """读取带时间的 LLH 解算记录，统一坐标为 ``lon,lat,alt``。"""
     entries: List[TimedCoordinate] = []
     for dt, parts in _iter_solution_rows_with_dt(path):
         try:
@@ -281,6 +318,7 @@ def load_rtk_solution_status_entries_for_kml(
     origin_alt: float = 0.0,
     status_filter: str = "all",
 ) -> List[TimedStatusCoordinate]:
+    """读取带时间和文字状态的 ENU 解算记录。未知 Q 状态标为 ``other``。"""
     x0, y0, z0 = geodetic_to_ecef(origin_lon, origin_lat, origin_alt)
     entries: List[TimedStatusCoordinate] = []
     for dt, parts in _iter_solution_rows_with_dt(path):
@@ -306,6 +344,7 @@ def load_llh_solution_status_entries_for_kml(
     path: str,
     status_filter: str = "all",
 ) -> List[TimedStatusCoordinate]:
+    """读取带时间和文字状态的 LLH 解算记录。"""
     entries: List[TimedStatusCoordinate] = []
     for dt, parts in _iter_solution_rows_with_dt(path):
         try:
@@ -329,6 +368,10 @@ def split_timed_coordinates(
     break_gap_sec: float = 2.0,
     break_distance_m: float = 200.0,
 ) -> List[List[Tuple[float, float, float]]]:
+    """在时间中断或水平距离突跳处切断坐标序列。
+
+    每段至少保留 2 点；孤立点会被丢弃。如果切分后没有可画线段则报错。
+    """
     if not entries:
         return []
 
@@ -365,6 +408,11 @@ def split_timed_status_coordinates(
     break_gap_sec: float = 2.0,
     break_distance_m: float = 200.0,
 ) -> List[StatusSegment]:
+    """同时按时间、距离和解状态切分轨迹。
+
+    仅状态变化而时间/距离连续时，转换顶点会同时放入前后相邻线段，避免
+    不同颜色之间出现肉眼可见的缺口。
+    """
     if not entries:
         return []
 
@@ -404,6 +452,7 @@ def split_timed_status_coordinates(
 
 
 def ecef_to_geodetic(x: float, y: float, z: float) -> Tuple[float, float, float]:
+    """将 WGS84 ECEF XYZ（米）迭代转换为 ``lon°, lat°, alt_m``。"""
     lon = _atan2_degrees(y, x)
     p = (x * x + y * y) ** 0.5
     lat = _atan2_radians(z, p * (1.0 - WGS84_E2))
@@ -421,6 +470,7 @@ def ecef_to_geodetic(x: float, y: float, z: float) -> Tuple[float, float, float]
 
 
 def geodetic_to_ecef(lon: float, lat: float, alt: float) -> Tuple[float, float, float]:
+    """将 ``lon°, lat°, alt_m`` 转换为 WGS84 ECEF XYZ（米）。"""
     lon_rad = math.radians(lon)
     lat_rad = math.radians(lat)
     sin_lat = math.sin(lat_rad)
@@ -444,6 +494,10 @@ def enu_to_ecef(
     y0: float,
     z0: float,
 ) -> Tuple[float, float, float]:
+    """把原点处 ENU 向量旋转到 ECEF 并叠加原点坐标。
+
+    ``east/north/up`` 和原点 ECEF 坐标均以米为单位；原点经纬度以度为单位。
+    """
     lat_rad = math.radians(origin_lat)
     lon_rad = math.radians(origin_lon)
     sin_lat = math.sin(lat_rad)
@@ -464,6 +518,7 @@ def write_kml(
     altitude_mode: str = "absolute",
     stride: int = 1,
 ) -> Path:
+    """把单条坐标序列写为 KML；具体采样和写入由 ``write_kml_segments`` 完成。"""
     return write_kml_segments(
         output_path=output_path,
         segments=[list(coordinates)],
@@ -480,6 +535,11 @@ def write_kml_segments(
     altitude_mode: str = "absolute",
     stride: int = 1,
 ) -> Path:
+    """写出多段同色 KML 轨迹并返回输出路径。
+
+    ``stride`` 每隔若干点采样一次，但总会补回每段末点。每段至少 2 点；
+    同名文件会被覆盖，调用方需要预先创建父目录。
+    """
     if stride <= 0:
         raise ValueError("stride must be positive")
 
@@ -541,6 +601,7 @@ def write_kml_status_segments(
     altitude_mode: str = "absolute",
     stride: int = 1,
 ) -> Path:
+    """按 FIX/FLOAT/SINGLE/other 样式写出多段 KML 轨迹。"""
     if stride <= 0:
         raise ValueError("stride must be positive")
 
@@ -601,6 +662,7 @@ def write_kml_status_segments(
 
 
 def build_default_kml_output(input_path: str) -> str:
+    """把输入文件后缀替换为 ``.kml``，生成默认输出名。"""
     input_file = Path(input_path)
     return str(input_file.with_suffix(".kml"))
 
@@ -618,6 +680,7 @@ def _degrees(value: float) -> float:
 
 
 def _approx_distance_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+    """用局部等距近似计算两经纬度点的水平距离（米），用于跳点检测。"""
     x = math.radians(lon2 - lon1) * WGS84_A * math.cos(math.radians((lat1 + lat2) * 0.5))
     y = math.radians(lat2 - lat1) * WGS84_A
     return math.hypot(x, y)
