@@ -1,3 +1,9 @@
+"""交互式生成同一路径上的前车或后车轨迹。
+
+推荐自动化命令：``rtk-project make-track``。这里额外提供文件选择和终端问答；
+``baseline`` 单位为米，表示沿轨迹累计里程的间隔，不是直线距离。
+"""
+
 import argparse
 import importlib
 import sys
@@ -12,6 +18,7 @@ SRC = ROOT / "src"
 
 
 def load_main():
+    """加载统一 CLI 主函数。"""
     if str(SRC) not in sys.path:
         sys.path.insert(0, str(SRC))
     module = importlib.import_module("rtk_project.cli")
@@ -19,6 +26,7 @@ def load_main():
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构造轨迹输入、输出、沿线间距、方向和闭环模式参数。"""
     parser = argparse.ArgumentParser(description="Generate a front/rear vehicle track on the same path")
     parser.add_argument("--input", help="Source track file path")
     parser.add_argument("--output", help="Generated track file path")
@@ -38,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_input(cli_value: Optional[str]) -> str:
+    """返回命令行输入或通过文件选择器获取轨迹文件。"""
     if cli_value:
         return cli_value
 
@@ -48,6 +57,7 @@ def resolve_input(cli_value: Optional[str]) -> str:
 
 
 def resolve_baseline(cli_value: Optional[float]) -> float:
+    """读取正数米制间距；交互模式直接回车使用 200 米。"""
     if cli_value is not None:
         return cli_value
 
@@ -67,6 +77,7 @@ def resolve_baseline(cli_value: Optional[float]) -> float:
 
 
 def resolve_output(input_path: str, cli_value: Optional[str], baseline: float, relation: str) -> str:
+    """返回显式输出路径，或根据输入名、方向和间距生成默认路径。"""
     if cli_value:
         return cli_value
 
@@ -75,6 +86,7 @@ def resolve_output(input_path: str, cli_value: Optional[str], baseline: float, r
 
 
 def resolve_relation(cli_value: Optional[str]) -> str:
+    """解析 ahead/behind；交互默认生成后车轨迹。"""
     if cli_value:
         return cli_value
 
@@ -85,6 +97,7 @@ def resolve_relation(cli_value: Optional[str]) -> str:
 
 
 def build_default_output_name(input_path: str, baseline: float, relation: str) -> str:
+    """在 ``data/tracks/generated`` 下生成含方向和米数的文件名。"""
     input_file = Path(input_path)
     output_dir = ROOT / "data" / "tracks" / "generated"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -95,6 +108,7 @@ def build_default_output_name(input_path: str, baseline: float, relation: str) -
 
 
 def format_baseline_for_name(baseline: float) -> str:
+    """把间距格式化为文件名片段，小数点改为下划线。"""
     if float(baseline).is_integer():
         return str(int(baseline))
     return str(baseline).replace(".", "_")

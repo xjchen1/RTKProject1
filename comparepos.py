@@ -1,3 +1,9 @@
+"""带文件选择器的结果对比兼容入口。
+
+等价的非交互命令为 ``rtk-project validate --result ... --ref ...``。
+本脚本只收集路径并转交核心 CLI，不包含另一套误差算法。
+"""
+
 import argparse
 import importlib
 import sys
@@ -11,6 +17,7 @@ SRC = ROOT / "src"
 
 
 def load_main():
+    """把本地 ``src`` 加入导入路径并返回统一 CLI 主函数。"""
     if str(SRC) not in sys.path:
         sys.path.insert(0, str(SRC))
     module = importlib.import_module("rtk_project.cli")
@@ -18,6 +25,7 @@ def load_main():
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构造结果、参考文件和输出图片参数。"""
     parser = argparse.ArgumentParser(description="Compare solution with reference")
     parser.add_argument("--result", help="Solution file path")
     parser.add_argument("--ref", help="Reference file path")
@@ -26,6 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_input(label: str, cli_value: str, *candidates: str) -> str:
+    """优先使用命令行值，否则打开文件选择器。"""
     if cli_value:
         return cli_value
 
@@ -33,6 +42,7 @@ def resolve_input(label: str, cli_value: str, *candidates: str) -> str:
 
 
 def resolve_figure_name(cli_value: str) -> str:
+    """返回显式图片路径，或交互选择默认误差图路径。"""
     if cli_value:
         return cli_value
     default_figure = str(ROOT / "outputs" / "figures" / "advanced_precision_analytics.png")

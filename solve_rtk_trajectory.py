@@ -1,3 +1,10 @@
+"""融合 moving-base ENU baseline 与 base LLH，生成 rover 绝对轨迹。
+
+流程：多导航/严格与宽松配置选择最佳 baseline → 选择最佳 base LLH → 按同一
+时间戳合并 → ENU 经 ECEF 旋转叠加为 rover LLH → 可选用 rover 单点解补齐
+RTK 缺失历元。常用调整通过命令行或 ``rtk_config.json`` 完成。
+"""
+
 import argparse
 import importlib
 import json
@@ -17,12 +24,14 @@ from file_picker import pick_existing_file, pick_save_file
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
 
+# WGS84 坐标转换常量；所有直角坐标、高程和 baseline 单位均为米。
 WGS84_A = 6378137.0
 WGS84_F = 1.0 / 298.257223563
 WGS84_E2 = WGS84_F * (2.0 - WGS84_F)
 
 
 def load_helpers():
+    """延迟加载配置与 RINEX 工具。"""
     if str(SRC) not in sys.path:
         sys.path.insert(0, str(SRC))
     config_module = importlib.import_module("rtk_project.config")
@@ -31,6 +40,7 @@ def load_helpers():
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构造观测/导航候选、输出、状态过滤和 SPP 回填参数。"""
     parser = argparse.ArgumentParser(
         description="Robust RTK trajectory solver (RTKPOST-like LLH output, high-epoch strategy)"
     )
@@ -65,12 +75,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_input(label: str, cli_value: Optional[str], *candidates: str) -> str:
+    """返回显式路径或交互选择输入。"""
     if cli_value:
         return cli_value
     return pick_existing_file(f"请选择{label}文件", candidates)
 
 
 def resolve_output(cli_value: Optional[str]) -> str:
+    """返回显式输出或选择默认 ``outputs/results/rtk_trajectory.pos``。"""
     if cli_value:
         return cli_value
     default_output = str(ROOT / "outputs" / "results" / "rtk_trajectory.pos")
@@ -78,6 +90,7 @@ def resolve_output(cli_value: Optional[str]) -> str:
 
 
 def resolve_inputs(args) -> Tuple[str, str, List[str]]:
+    """解析 rover/base 观测，并把公共/专用导航文件组成有序去重候选。"""
     rover_obs = resolve_input(
         "rover观测",
         args.rover_obs,
@@ -116,6 +129,7 @@ def resolve_inputs(args) -> Tuple[str, str, List[str]]:
 
 
 def unique_non_empty(values: Sequence[Optional[str]]) -> List[str]:
+    """保留输入顺序，移除空值和重复字符串。"""
     result: List[str] = []
     for value in values:
         if not value:
@@ -126,6 +140,7 @@ def unique_non_empty(values: Sequence[Optional[str]]) -> List[str]:
 
 
 def resolve_solver_options(config: dict, base_pos_mode: str) -> Dict[str, str]:
+    """从 JSON 提取两类解算共享选项，并加入 base 定位模式。"""
     solver = config.get("solver", {})
     return {
         "frequency": solver.get("frequency", "l1+l2"),
@@ -142,6 +157,7 @@ def resolve_solver_options(config: dict, base_pos_mode: str) -> Dict[str, str]:
 
 
 def _relaxed_elmask(elmask_text: str) -> str:
+    """生成宽松高度角：原值减 7°，但不低于 5°。"""
     try:
         value = float(elmask_text)
     except ValueError:
@@ -150,6 +166,7 @@ def _relaxed_elmask(elmask_text: str) -> str:
 
 
 def build_movingbase_config(destination: Path, options: Dict[str, str], relaxed: bool) -> Path:
+    """写 moving-base ENU 配置；宽松模式同时降低高度角并关闭 AR。"""
     armode = "off" if relaxed else options["ambiguity_resolution"]
     ratio = "1.0" if relaxed else options["ratio_threshold"]
     elmask = _relaxed_elmask(options["elevation_mask"]) if relaxed else options["elevation_mask"]
@@ -182,6 +199,7 @@ def build_movingbase_config(destination: Path, options: Dict[str, str], relaxed:
 
 
 def build_llh_config(destination: Path, options: Dict[str, str], pos_mode: str) -> Path:
+    """写单站 LLH 配置，供 base 轨迹和 rover SPP 候选使用。"""
     lines = [
         f"pos1-posmode={pos_mode}",
         f"pos1-frequency={options['frequency']}",
@@ -206,6 +224,7 @@ def build_llh_config(destination: Path, options: Dict[str, str], pos_mode: str) 
 
 
 def run_solver(engine_bin: Path, conf_path: Path, inputs: Tuple[Path, ...], output_path: Path, log_path: Path) -> None:
+    """运行 RTKLIB 并校验返回码及非空输出；父目录会自动创建。"""
     if not engine_bin.exists():
         raise FileNotFoundError(f"solver binary not found: {engine_bin}")
 
@@ -228,6 +247,7 @@ def run_solver(engine_bin: Path, conf_path: Path, inputs: Tuple[Path, ...], outp
 
 
 def load_baseline(path: Path, status_filter: str) -> pd.DataFrame:
+    """读取 ENU baseline，并可按 Q=1/2/5 筛选。"""
     df = pd.read_csv(path, comment="%", sep=r"\s+", header=None, engine="python")
     if df.empty:
         raise ValueError(f"empty baseline file: {path}")
@@ -245,6 +265,7 @@ def load_baseline(path: Path, status_filter: str) -> pd.DataFrame:
 
 
 def load_llh_solution(path: Path, status_filter: str = "all") -> pd.DataFrame:
+    """读取 LLH 结果，并可按 RTKLIB Q 状态筛选。"""
     df = pd.read_csv(path, comment="%", sep=r"\s+", header=None, engine="python")
     if df.empty:
         raise ValueError(f"empty llh solution: {path}")
@@ -271,6 +292,10 @@ def select_best_movingbase(
     work_dir: Path,
     log_dir: Path,
 ) -> Tuple[pd.DataFrame, dict]:
+    """遍历导航和严格/宽松 moving-base 配置，选择质量最高结果。
+
+    评分依次比较过滤后历元数、FIX 数、FLOAT 数和平均 ratio。
+    """
     best_df: Optional[pd.DataFrame] = None
     best_meta: Optional[dict] = None
     best_score = (-1, -1, -1, -1.0)
@@ -321,6 +346,7 @@ def select_best_llh(
     work_dir: Path,
     log_dir: Path,
 ) -> Tuple[pd.DataFrame, dict]:
+    """遍历导航和定位模式，按历元数及有效 Q 数选择最佳 LLH。"""
     best_df: Optional[pd.DataFrame] = None
     best_meta: Optional[dict] = None
     best_score = (-1, -1)
@@ -356,6 +382,7 @@ def select_best_llh(
 
 
 def build_merged(baseline_df: pd.DataFrame, base_df: pd.DataFrame) -> pd.DataFrame:
+    """重命名列并按完全相同时间戳内连接 baseline 与 base LLH。"""
     left = baseline_df.rename(
         columns={
             2: "e",
@@ -381,6 +408,10 @@ def build_merged(baseline_df: pd.DataFrame, base_df: pd.DataFrame) -> pd.DataFra
 
 
 def enu_to_rover_llh(merged: pd.DataFrame) -> pd.DataFrame:
+    """把 rover 相对 base 的 ENU 向量转换并叠加为 WGS84 LLH。
+
+    先把 base LLH 转 ECEF，再旋转 ENU 增量，最后迭代反算经纬高。
+    """
     base_lat = np.deg2rad(merged["lat_base"].to_numpy())
     base_lon = np.deg2rad(merged["lon_base"].to_numpy())
     base_h = merged["h_base"].to_numpy()
@@ -423,6 +454,7 @@ def enu_to_rover_llh(merged: pd.DataFrame) -> pd.DataFrame:
 
 
 def normalize_llh_output(df: pd.DataFrame) -> pd.DataFrame:
+    """把 RTKLIB 数字列统一为命名的 LLH/Q/精度字段。"""
     out = pd.DataFrame(index=df.index)
     out["lat"] = pd.to_numeric(df[2], errors="coerce")
     out["lon"] = pd.to_numeric(df[3], errors="coerce")
@@ -445,6 +477,10 @@ def fill_with_spp(
     rover_spp_df: pd.DataFrame,
     status_filter: str,
 ) -> Tuple[pd.DataFrame, int]:
+    """仅在缺失时间戳处追加 rover 单点解，并返回新增历元数。
+
+    已有 RTK 历元永远优先，不会被 SPP 覆盖；状态过滤同样应用于回填候选。
+    """
     spp = rover_spp_df.copy()
     if status_filter != "all":
         q_value = {"fix": 1, "float": 2, "single": 5}[status_filter]
@@ -469,6 +505,7 @@ def fill_with_spp(
 
 
 def save_rtk_trajectory(path: Path, merged: pd.DataFrame) -> Path:
+    """以 RTKLIB 风格 LLH 表头和固定精度覆盖写出融合轨迹。"""
     lines = [
         "% program   : Robust RTK trajectory fusion",
         "% coordinate: lat/lon/height=WGS84/ellipsoidal",
@@ -493,6 +530,7 @@ def save_rtk_trajectory(path: Path, merged: pd.DataFrame) -> Path:
 
 
 def main(argv=None) -> int:
+    """运行完整候选解算、融合和可选 SPP 回填，打印选择摘要。"""
     config_module, io_module = load_helpers()
     args = build_parser().parse_args(argv)
     config = config_module.load_config(args.config)

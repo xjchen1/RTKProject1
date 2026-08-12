@@ -1,3 +1,11 @@
+"""RTKProject1 统一命令行入口。
+
+提供 ``solve``（moving-base 解算）、``report``（已有结果绘图）、
+``validate``（与参考结果比较）、``make-track``（沿线生成前后车轨迹）和
+``init-config``。解算命令会尝试多个导航文件与配置候选，按有效历元和完整率
+选择最佳结果；低完整率时还会试验性排除少量 BDS 卫星。
+"""
+
 import argparse
 from datetime import datetime
 import json
@@ -29,6 +37,7 @@ from .validation import run_validation
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构造顶层参数解析器及五个子命令；不读取文件或创建目录。"""
     parser = argparse.ArgumentParser(prog="rtk-project", description="RTK processing toolkit")
     parser.add_argument("--config", help="Path to JSON config file")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging")
@@ -65,6 +74,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """解析参数、初始化输出/日志并把任务分发到对应处理函数。
+
+    除 ``make-track`` 外，各业务摘要还会写入 reports 目录；所有命令最终
+    都把摘要 JSON 打印到标准输出，成功返回 0。
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
     config = load_config(args.config)
@@ -96,6 +110,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def run_solve(args, config: dict, output_paths: Dict[str, Path]) -> dict:
+    """运行 moving-base 多候选解算，保存最佳结果并生成稳定性图。
+
+    每个候选都在临时目录中运行，原始 RINEX 不会被修改。评分优先级依次为
+    有效历元数、时间完整率、Q=1/2 历元数和更少的 Q=5 历元。最后只复制
+    最佳 solution、日志与配置到正式输出目录。
+    """
     check_files([args.rover, args.base, args.nav])
 
     result_path = _resolve_output_path(output_paths["results"], args.output_name)
@@ -119,6 +139,7 @@ def run_solve(args, config: dict, output_paths: Dict[str, Path]) -> dict:
         attempt_idx = 0
 
         def run_attempt(nav_path: str, variant: dict):
+            """执行一个导航文件/配置组合，失败时记录警告并返回 None。"""
             nonlocal attempt_idx
             attempt_idx += 1
             solver = NavigationSolver(config["engine_bin"], variant)
@@ -205,18 +226,21 @@ def run_solve(args, config: dict, output_paths: Dict[str, Path]) -> dict:
 
 
 def run_report(args, config: dict, output_paths: Dict[str, Path]) -> dict:
+    """对已有解算文件生成图表，不调用 RTKLIB。"""
     check_files([args.input])
     figure_path = _resolve_output_path(output_paths["figures"], args.figure_name)
     return generate_report(args.input, str(figure_path), show=config["plot"]["show"])
 
 
 def run_compare(args, config: dict, output_paths: Dict[str, Path]) -> dict:
+    """按共同时间戳比较当前与参考解算并生成误差图。"""
     check_files([args.result, args.ref])
     figure_path = _resolve_output_path(output_paths["figures"], args.figure_name)
     return run_validation(args.result, args.ref, str(figure_path), show=config["plot"]["show"])
 
 
 def run_make_track(args) -> dict:
+    """根据输入格式生成沿线前车/后车轨迹并返回摘要。"""
     check_files([args.input])
     closed_loop = None
     if args.loop_mode == "closed":
@@ -262,6 +286,7 @@ def run_make_track(args) -> dict:
 
 
 def _resolve_output_paths(config: dict) -> Dict[str, Path]:
+    """展开配置中的四类输出目录并全部创建。"""
     root = Path(config["outputs"]["root"])
     results = root / config["outputs"]["results_dir"]
     reports = root / config["outputs"]["reports_dir"]
@@ -279,10 +304,12 @@ def _resolve_output_paths(config: dict) -> Dict[str, Path]:
 
 
 def _write_summary(path: Path, summary: dict) -> None:
+    """以 UTF-8 缩进 JSON 覆盖写入摘要文件。"""
     path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _resolve_output_path(default_dir: Path, value: str) -> Path:
+    """带目录或绝对路径原样使用，纯文件名放进默认目录。"""
     target = Path(value)
     if target.is_absolute() or target.parent != Path("."):
         return target
@@ -290,6 +317,7 @@ def _resolve_output_path(default_dir: Path, value: str) -> Path:
 
 
 def _build_nav_candidates(nav_path: str, rover_obs: str, base_obs: str) -> List[str]:
+    """从显式导航文件、观测同名 P 文件和 rover/base 换名生成去重候选。"""
     candidates = [Path(nav_path)]
 
     for obs in [rover_obs, base_obs]:
@@ -318,6 +346,7 @@ def _build_nav_candidates(nav_path: str, rover_obs: str, base_obs: str) -> List[
 
 
 def _guess_nav_from_obs(obs_path: Path) -> Optional[Path]:
+    """把 RINEX 观测文件末尾 O/o 替换为 P，存在时返回导航候选。"""
     name = obs_path.name
     if not name:
         return None
@@ -329,6 +358,7 @@ def _guess_nav_from_obs(obs_path: Path) -> Optional[Path]:
 
 
 def _swap_rover_base_name(nav_path: Path) -> Optional[Path]:
+    """交换文件名中的 rover/base，存在时返回备用导航文件。"""
     name = nav_path.name
     if not name:
         return None
@@ -348,6 +378,7 @@ def _swap_rover_base_name(nav_path: Path) -> Optional[Path]:
 
 
 def _build_solver_variants(base_solver_cfg: dict) -> List[dict]:
+    """生成原配置及可选 10° 高度角宽松配置，并按完整字典去重。"""
     base_variant = dict(base_solver_cfg)
     variants = [base_variant]
 
@@ -373,6 +404,7 @@ def _build_solver_variants(base_solver_cfg: dict) -> List[dict]:
 
 
 def _metrics_score(metrics: dict):
+    """返回可直接按元组比较的候选质量优先级。"""
     return (
         metrics["epochs"],
         metrics["completeness"],
@@ -382,6 +414,10 @@ def _metrics_score(metrics: dict):
 
 
 def _try_satellite_pruning(best_attempt: dict, run_attempt_fn):
+    """低完整率时贪心试排 C01–C05，每轮至少增加 20 历元才接受。
+
+    这是 BDS moving-base 场景的经验回退，不应作为通用卫星质量结论。
+    """
     base_variant = dict(best_attempt["variant"])
     if base_variant.get("excluded_sats"):
         return None
@@ -427,6 +463,7 @@ def _try_satellite_pruning(best_attempt: dict, run_attempt_fn):
 
 
 def _solution_metrics(solution_path: Path) -> dict:
+    """扫描 RTKLIB 结果，统计历元、Q 状态和首尾跨度完整率。"""
     epochs = 0
     q1 = 0
     q2 = 0
@@ -479,6 +516,7 @@ def _solution_metrics(solution_path: Path) -> dict:
 
 
 def _variant_name(variant: dict) -> str:
+    """把关键配置压缩成适合日志显示的单行名称。"""
     excluded = variant.get("excluded_sats", "")
     return (
         f"elmask={variant.get('elevation_mask')}|"

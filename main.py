@@ -1,3 +1,10 @@
+"""带图形文件选择的兼容解算入口。
+
+维护提示：自动化调用优先使用 ``rtk-project solve`` 或
+``solve_rtk_trajectory.py``。本文件默认 ``legacy`` 输出 ENU baseline DAT；
+``robust`` 模式转交给绝对 LLH 轨迹融合脚本。未给路径时会弹出选择窗口。
+"""
+
 import argparse
 import importlib
 import sys
@@ -11,6 +18,7 @@ SRC = ROOT / "src"
 
 
 def load_legacy_main():
+    """延迟导入统一 CLI，避免未选择模式前加载全部依赖。"""
     if str(SRC) not in sys.path:
         sys.path.insert(0, str(SRC))
     module = importlib.import_module("rtk_project.cli")
@@ -18,11 +26,13 @@ def load_legacy_main():
 
 
 def load_robust_main():
+    """延迟导入稳健 LLH 轨迹入口。"""
     module = importlib.import_module("solve_rtk_trajectory")
     return module.main
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构造兼容入口参数；常用调整应优先通过命令行完成。"""
     parser = argparse.ArgumentParser(
         description="Main entry. Default uses legacy moving-baseline output (DAT baseline)."
     )
@@ -44,12 +54,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_input(label: str, cli_value: str, *candidates: str) -> str:
+    """优先采用命令行路径，否则从候选文件附近打开选择器。"""
     if cli_value:
         return cli_value
     return pick_existing_file(f"请选择{label}文件", candidates)
 
 
 def resolve_output(cli_value: str, mode: str) -> str:
+    """选择结果路径；robust 默认 .pos，legacy 默认 .dat。"""
     if cli_value:
         return cli_value
     if mode == "robust":
@@ -60,6 +72,7 @@ def resolve_output(cli_value: str, mode: str) -> str:
 
 
 def resolve_figure_name(cli_value: str) -> str:
+    """选择 legacy 稳定性图路径；robust 模式不使用此图。"""
     if cli_value:
         return cli_value
     default_figure = str(ROOT / "outputs" / "figures" / "dynamic_analytics_report.png")

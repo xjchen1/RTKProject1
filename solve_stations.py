@@ -1,3 +1,10 @@
+"""分别解算 rover 和 base 的 WGS84 LLH 绝对轨迹。
+
+适合需要两站独立轨迹而非相对 baseline 的场景。常用调整通过命令行完成：
+观测/导航文件、``pos-mode``、频点、高度角（度）、导航系统位掩码和输出目录。
+脚本会生成两份 .pos、两份运行日志和两份 RTKLIB 配置。
+"""
+
 import argparse
 import importlib
 import json
@@ -16,6 +23,7 @@ SRC = ROOT / "src"
 
 
 def load_helpers():
+    """延迟加载配置和 RINEX 预处理模块。"""
     if str(SRC) not in sys.path:
         sys.path.insert(0, str(SRC))
     config_module = importlib.import_module("rtk_project.config")
@@ -24,6 +32,7 @@ def load_helpers():
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构造双站输入、输出和单站定位选项。"""
     parser = argparse.ArgumentParser(
         description="Solve rover/base trajectories separately from raw RINEX files"
     )
@@ -56,6 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_input(label: str, cli_value: Optional[str], *candidates: str) -> str:
+    """优先用命令行路径，否则交互选择。"""
     if cli_value:
         return cli_value
 
@@ -68,6 +78,7 @@ def resolve_output_path(
     default_dir: Path,
     default_name: str,
 ) -> Path:
+    """解析输出路径；纯文件名放入默认目录，未指定时打开保存选择器。"""
     if cli_value:
         target = Path(cli_value)
         if target.is_absolute() or target.parent != Path("."):
@@ -80,6 +91,7 @@ def resolve_output_path(
 
 
 def build_single_config(destination: Path, options: Dict[str, str]) -> Path:
+    """写出单站 LLH RTKLIB 配置；模糊度固定关闭，高程为椭球高。"""
     instructions = [
         f"pos1-posmode={options['pos_mode']}",
         f"pos1-frequency={options['frequency']}",
@@ -111,6 +123,7 @@ def run_single_solution(
     output_path: Path,
     log_path: Path,
 ) -> None:
+    """运行一次 ``rnx2rtkp obs nav``，日志和同名结果会被覆盖。"""
     if not engine_bin.exists():
         raise FileNotFoundError(f"solver binary not found: {engine_bin}")
 
@@ -138,6 +151,7 @@ def run_single_solution(
 
 
 def resolve_solver_options(args, config: dict) -> Dict[str, str]:
+    """命令行选项优先，未给值时从 JSON solver 配置补齐。"""
     solver = config.get("solver", {})
     return {
         "pos_mode": args.pos_mode,
@@ -150,6 +164,7 @@ def resolve_solver_options(args, config: dict) -> Dict[str, str]:
 
 
 def sanitize_cached(cache: Dict[str, Path], src: str, tag: str, work_dir: Path, io_module) -> Path:
+    """按原路径缓存 RINEX 临时副本，避免共用导航文件重复复制。"""
     if src in cache:
         return cache[src]
     path = io_module.sanitize_rinex(src, tag, work_dir)
@@ -158,6 +173,7 @@ def sanitize_cached(cache: Dict[str, Path], src: str, tag: str, work_dir: Path, 
 
 
 def resolve_rover_base_inputs(args) -> Tuple[str, str, str, str]:
+    """解析两站观测/导航文件；``--nav`` 可作为两站共同导航文件。"""
     rover_obs = resolve_input(
         "rover观测",
         args.rover_obs,
@@ -192,6 +208,7 @@ def resolve_rover_base_inputs(args) -> Tuple[str, str, str, str]:
 
 
 def main(argv=None) -> int:
+    """执行双站独立解算，打印包含输出、日志和最终选项的 JSON。"""
     config_module, io_module = load_helpers()
     args = build_parser().parse_args(argv)
     config = config_module.load_config(args.config)

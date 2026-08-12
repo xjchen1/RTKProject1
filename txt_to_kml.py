@@ -1,3 +1,10 @@
+"""把轨迹 TXT 或 RTKLIB 结果转换为 Google Earth KML 的便捷入口。
+
+未提供路径时使用图形选择器。ENU baseline 是相对坐标，必须提供基站 WGS84
+经纬高；LLH/ECEF/普通经纬度轨迹不需要原点。关键可调项是采样步长、状态
+过滤、时间/距离断点和 KML 高程模式。
+"""
+
 import argparse
 import importlib
 import sys
@@ -12,6 +19,7 @@ SRC = ROOT / "src"
 
 
 def load_functions():
+    """延迟加载 :mod:`rtk_project.kml_export`。"""
     if str(SRC) not in sys.path:
         sys.path.insert(0, str(SRC))
     module = importlib.import_module("rtk_project.kml_export")
@@ -19,6 +27,7 @@ def load_functions():
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构造格式、原点、状态着色、断点和采样参数。"""
     parser = argparse.ArgumentParser(description="Convert trajectory txt file to KML for Google Earth")
     parser.add_argument("--input", help="Source txt track file")
     parser.add_argument("--output", help="Output kml file")
@@ -66,6 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_input(cli_value: Optional[str]) -> str:
+    """返回显式输入或打开轨迹/结果文件选择器。"""
     if cli_value:
         return cli_value
 
@@ -81,6 +91,7 @@ def resolve_input(cli_value: Optional[str]) -> str:
 
 
 def resolve_output(cli_value: Optional[str], input_path: str, helpers) -> str:
+    """返回显式输出，或把输入后缀替换为 .kml 后打开保存选择器。"""
     if cli_value:
         return cli_value
 
@@ -89,12 +100,17 @@ def resolve_output(cli_value: Optional[str], input_path: str, helpers) -> str:
 
 
 def resolve_name(cli_value: Optional[str], input_path: str) -> str:
+    """返回显式 KML 名称，默认使用输入文件主名。"""
     if cli_value:
         return cli_value
     return Path(input_path).stem
 
 
 def resolve_rtk_origin(args, helpers, input_path: str) -> tuple:
+    """仅为 ENU RTK 结果获取原点 ``(lat, lon, alt_m)``。
+
+    参数不完整时循环询问数值；普通轨迹和 LLH 结果返回空原点。
+    """
     if args.input_format == "track":
         return None, None, 0.0
 
