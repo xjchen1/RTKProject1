@@ -1,3 +1,10 @@
+"""统计 RTKLIB ENU 基线结果并生成稳定性图。
+
+输入采用 RTKLIB 带日期、时间、E/N/U、Q 状态列的空白分隔格式。输出为
+一张 PNG（或调用方指定格式）和包含历元数、FIX 率、固定解均值/标准差的
+摘要字典；本模块不重新运行 GNSS 解算。
+"""
+
 import logging
 from pathlib import Path
 
@@ -7,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 
+# RTKLIB Q 状态码。正式 FIX 率只把 Q=1 计为固定解。
 STATUS_LABELS = {
     1: "Fix (Q=1)",
     2: "Float (Q=2)",
@@ -28,12 +36,22 @@ STATUS_COLORS = {
 
 
 def configure_matplotlib(style: str) -> None:
+    """设置中文字体候选、负号显示和 Matplotlib 全局样式。"""
     plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "SimHei"]
     plt.rcParams["axes.unicode_minus"] = False
     plt.style.use(style)
 
 
 def generate_report(data_path: str, figure_path: str, show: bool = False) -> dict:
+    """从 ENU 解算文件生成基线稳定性图和摘要指标。
+
+    第 2–4 列按米解释为 E/N/U，第 5 列为 RTKLIB Q 状态。三维基线长度为
+    ``sqrt(E² + N² + U²)``；固定解标准差在返回前由米换算为毫米。若所有
+    时间戳都能解析，横轴使用 GPST 时间，否则退回历元序号。
+
+    ``figure_path`` 会被覆盖；``show=True`` 还会显示交互窗口。没有任何有效
+    E/N/U/Q 行时抛出 ``ValueError``。返回字典可直接序列化为 JSON。
+    """
     df = pd.read_csv(data_path, comment="%", sep=r"\s+", header=None, engine="python")
     e = pd.to_numeric(df[2], errors="coerce")
     n = pd.to_numeric(df[3], errors="coerce")
@@ -54,6 +72,7 @@ def generate_report(data_path: str, figure_path: str, show: bool = False) -> dic
     u = u[valid_mask]
     q_status = q_status[valid_mask].astype(int)
     timestamps = timestamps[valid_mask]
+    # E/N/U 单位都是米，因此三维欧氏模长也以米为单位。
     baseline_len = np.sqrt(e**2 + n**2 + u**2)
     fix_mask = q_status == 1
 
@@ -63,6 +82,7 @@ def generate_report(data_path: str, figure_path: str, show: bool = False) -> dic
 
     fix_rate = fix_mask.sum() / total * 100
     fixed_mean = float(baseline_len[fix_mask].mean()) if fix_mask.any() else None
+    # Pandas std() 默认使用样本标准差；乘 1000 后用毫米表达固定解离散度。
     fixed_std_mm = float(baseline_len[fix_mask].std() * 1000) if fix_mask.any() else None
 
     fig = plt.figure(figsize=(12, 6))

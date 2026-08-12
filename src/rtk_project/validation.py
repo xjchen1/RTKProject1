@@ -1,3 +1,9 @@
+"""把当前 RTKLIB ENU 结果与参考结果按时间对齐并绘制误差图。
+
+当前文件和参考文件必须采用相同的 RTKLIB 时间/ENU/Q 列布局。验证只比较
+两边时间戳完全相同的历元，误差由米换算为毫米后统计。
+"""
+
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -6,6 +12,11 @@ import pandas as pd
 
 
 def load_solution(file_path: str) -> pd.DataFrame:
+    """读取 RTKLIB ENU 解算文件并返回以时间为索引的标准列。
+
+    返回列为 ``E``、``N``、``U``、``Q`` 和三维长度 ``Len``；位置与长度
+    单位均为米。格式或时间无法解析时由 Pandas 抛出相应异常。
+    """
     df = pd.read_csv(file_path, comment="%", sep=r"\s+", header=None, engine="python")
     df["dt"] = pd.to_datetime(df[0] + " " + df[1])
     df = df.set_index("dt")
@@ -15,6 +26,15 @@ def load_solution(file_path: str) -> pd.DataFrame:
 
 
 def run_validation(result_path: str, reference_path: str, figure_path: str, show: bool = False) -> dict:
+    """比较当前结果与参考结果，返回毫米级误差摘要并写出图表。
+
+    两个文件先按时间索引做内连接，仅完全重合的历元参与统计。``de/dn/du``
+    是当前值减参考值并从米换算到毫米，``v_diff`` 是三分量误差的欧氏模长。
+    FIX 率取当前结果中 ``Q=1`` 的比例。
+
+    ``figure_path`` 会被覆盖；``show=True`` 时还会弹出窗口。没有重合历元时
+    抛出 ``ValueError``，避免输出没有意义的空统计。
+    """
     current = load_solution(result_path)
     reference = load_solution(reference_path)
     merged = current.join(reference, lsuffix="_m", rsuffix="_r", how="inner")
