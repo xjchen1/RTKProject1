@@ -939,9 +939,11 @@ def enrich_rinex_diagnosis(
 def rinex_window_quality_metrics(window: pd.DataFrame) -> dict[str, object]:
     """汇总一个 RINEX 历元窗口的卫星数、SNR 和 Doppler 可解率。"""
     def minimum(column):
+        """返回指定列最小整数值；空窗口按 0 处理。"""
         return int(window[column].min()) if len(window) else 0
 
     def median(column):
+        """返回指定列中位数；空窗口返回 NaN。"""
         return float(window[column].median()) if len(window) else np.nan
 
     solvable_epochs = int((window["gps_l1_doppler_usable_count"] >= 4).sum()) if len(window) else 0
@@ -980,6 +982,7 @@ def solution_window_quality_metrics(window: pd.DataFrame) -> dict[str, object]:
     ns_counts = ns.astype(int).value_counts().sort_index()
 
     def rate(value):
+        """以窗口总历元数为分母计算百分比；空窗口返回 NaN。"""
         return float(value / count * 100.0) if count else np.nan
 
     return {
@@ -2786,6 +2789,7 @@ def anomaly_sensitivity_improvement_rows(anomaly_sensitivity_summary):
         row = anomaly_sensitivity_summary[anomaly_sensitivity_summary["对象"] == vehicle].iloc[0]
 
         def diff_and_percent(full_col, filtered_col):
+            """返回指定指标剔除前后的下降量和下降百分比文本。"""
             full = float(row[full_col])
             filtered = float(row[filtered_col])
             diff = full - filtered

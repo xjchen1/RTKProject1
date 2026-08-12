@@ -668,14 +668,17 @@ def build_default_kml_output(input_path: str) -> str:
 
 
 def _atan2_degrees(y: float, x: float) -> float:
+    """计算 ``atan2(y, x)`` 并直接返回角度值。"""
     return _degrees(_atan2_radians(y, x))
 
 
 def _atan2_radians(y: float, x: float) -> float:
+    """计算保留象限信息的反正切，返回弧度。"""
     return math.atan2(y, x)
 
 
 def _degrees(value: float) -> float:
+    """把弧度转换为角度。"""
     return math.degrees(value)
 
 
