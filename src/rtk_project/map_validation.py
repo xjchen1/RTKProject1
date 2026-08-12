@@ -1,4 +1,4 @@
-"""Electronic-map validation utilities.
+"""电子地图匹配、坐标转换和 moving-base 水平基线验证工具。
 
 关键算法索引：
 1. `build_projection()` / `lonlat_to_xy()`：把经纬度近似投影到局部东-北平面坐标。
@@ -29,6 +29,8 @@ BESTGNSSPOS_PATTERN = re.compile(rb"#BESTGNSSPOSA,[^\r\n]*")
 
 @dataclass(frozen=True)
 class MapPiece:
+    """一个电子地图片段；经纬度为度、高程为米，``columns`` 保留原始字段。"""
+
     name: str
     lon: np.ndarray
     lat: np.ndarray
@@ -38,6 +40,8 @@ class MapPiece:
 
 @dataclass(frozen=True)
 class LocalProjection:
+    """局部东/北平面近似参数；原点为度，弧度尺度为米/弧度。"""
+
     origin_lon: float
     origin_lat: float
     meters_per_rad_lon: float
@@ -46,6 +50,12 @@ class LocalProjection:
 
 @dataclass(frozen=True)
 class MapSegment:
+    """一条局部平面地图线段。
+
+    A/B 端点、方向 ``dx/dy`` 单位为米，``length2`` 为平方米；经纬度端点
+    用于把段内投影比例插值回地理坐标。
+    """
+
     piece: str
     segment_index: int
     ax: float
@@ -62,6 +72,11 @@ class MapSegment:
 
 
 def load_electronic_map(map_dir: Union[str, Path]) -> List[MapPiece]:
+    """读取目录内所有有效 TXT 地图片段。
+
+    每行前两列必须为经纬度，第三列缺失时高程补 0；其余列保留供正式里程
+    等后续用途。少于 2 个有效点的文件跳过，最终没有片段时抛错。
+    """
     pieces: List[MapPiece] = []
     for path in sorted(Path(map_dir).glob("*.txt")):
         rows: List[List[str]] = []
@@ -104,6 +119,10 @@ def load_electronic_map(map_dir: Union[str, Path]) -> List[MapPiece]:
 
 
 def load_novatel_bestgnsspos(log_path: Union[str, Path]) -> pd.DataFrame:
+    """从二进制/文本混合日志中提取 NovAtel ``BESTGNSSPOSA`` 记录。
+
+    GPS 周与周内秒转为时间索引；重复时间保留第一条，输出按时间排序。
+    """
     rows = []
     data = Path(log_path).read_bytes()
     for match in BESTGNSSPOS_PATTERN.finditer(data):
@@ -143,10 +162,16 @@ def load_novatel_bestgnsspos(log_path: Union[str, Path]) -> pd.DataFrame:
 
 
 def gps_week_seconds_to_datetime(week: int, seconds_of_week: float) -> dt.datetime:
+    """将 GPS 周和周内秒转换为从 GPS epoch 起算的朴素 datetime。"""
     return GPS_EPOCH + dt.timedelta(weeks=week, seconds=seconds_of_week)
 
 
 def load_baseline_solution(path: Union[str, Path], status_filter: str = "all") -> pd.DataFrame:
+    """读取 RTKLIB ENU baseline 文件并按 Q 状态筛选。
+
+    E/N/U 和标准差字段单位为米；``rtk`` 保留 Q=1/2，``fix``、``float``、
+    ``single`` 分别保留 Q=1/2/5，``all`` 不筛选。
+    """
     df = pd.read_csv(path, comment="%", sep=r"\s+", header=None, engine="python")
     if df.empty:
         raise ValueError(f"empty baseline solution: {path}")
@@ -191,6 +216,7 @@ def load_baseline_solution(path: Union[str, Path], status_filter: str = "all") -
 
 
 def load_llh_solution(path: Union[str, Path], status_filter: str = "all") -> pd.DataFrame:
+    """读取 RTKLIB 纬度/经度/椭球高结果并按 Q 状态筛选。"""
     df = pd.read_csv(path, comment="%", sep=r"\s+", header=None, engine="python")
     if df.empty:
         raise ValueError(f"empty LLH solution: {path}")
@@ -237,7 +263,7 @@ def load_llh_solution(path: Union[str, Path], status_filter: str = "all") -> pd.
 
 
 def fuse_baseline_with_base(baseline: pd.DataFrame, base_llh: pd.DataFrame) -> pd.DataFrame:
-    """Convert a relative ENU baseline into the rover LLH trajectory.
+    """把相对 ENU baseline 叠加到同历元主站，得到从站 LLH 轨迹。
 
     `baseline` stores rover coordinates in the base-station local ENU frame:
     east/north/up are relative to the same epoch of `base_llh`. The conversion is:
@@ -376,6 +402,7 @@ def filter_time_range(
     start: Optional[str] = None,
     end: Optional[str] = None,
 ) -> pd.DataFrame:
+    """按闭区间裁剪时间索引；起止值可分别省略，空结果时报错。"""
     filtered = df
     if start:
         filtered = filtered[filtered.index >= pd.Timestamp(start)]
@@ -531,6 +558,7 @@ def build_map_segments(map_pieces: Sequence[MapPiece], projection: LocalProjecti
 
 
 def summarize_map_errors(label: str, matched: pd.DataFrame, source_file: Optional[str] = None) -> dict:
+    """汇总点到地图距离的均值、RMSE、分位数、最大值和可选 Q 状态比例。"""
     distance = pd.to_numeric(matched["distance_m"], errors="coerce").dropna()
     if distance.empty:
         raise ValueError(f"no valid map distances for {label}")
@@ -692,6 +720,11 @@ def summarize_horizontal_baseline_errors(
     validation: pd.DataFrame,
     source_file: Optional[str] = None,
 ) -> dict:
+    """汇总水平向量、长度、沿向/横向和航向误差。
+
+    长度单位为米、航向单位为度。向量误差 RMSE 与绝对长度误差 RMSE 是不同
+    指标；空有效输入会报错，避免生成误导性的 NaN 汇总。
+    """
     vector_error = pd.to_numeric(validation["horizontal_vector_error_m"], errors="coerce").dropna()
     abs_length_error = pd.to_numeric(validation["abs_length_error_m"], errors="coerce").dropna()
     signed_length_error = pd.to_numeric(validation["signed_length_error_m"], errors="coerce").dropna()
@@ -729,6 +762,7 @@ def summarize_horizontal_baseline_errors(
 
 
 def _rmse(values: pd.Series) -> float:
+    """忽略不可解析值后计算 RMSE；没有数值时返回 NaN。"""
     numeric = pd.to_numeric(values, errors="coerce").dropna()
     if numeric.empty:
         return float("nan")
@@ -736,6 +770,7 @@ def _rmse(values: pd.Series) -> float:
 
 
 def _dedupe_axis_legend(ax, loc: str = "upper right", **kwargs) -> None:
+    """按标签去除 Matplotlib 图例重复项。"""
     handles, labels = ax.get_legend_handles_labels()
     unique_handles = []
     unique_labels = []
@@ -757,6 +792,7 @@ def plot_map_validation(
     figure_path: Union[str, Path],
     highlight_intervals: Optional[Sequence[tuple]] = None,
 ) -> Path:
+    """绘制空间轨迹、距离时序和距离直方图，并覆盖写入目标图片。"""
     figure_path = Path(figure_path)
     figure_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -815,6 +851,7 @@ def plot_horizontal_baseline_validation(
     figure_path: Union[str, Path],
     highlight_intervals: Optional[Sequence[tuple]] = None,
 ) -> Path:
+    """绘制基线长度、长度误差、向量误差和 EN 残差散点图。"""
     figure_path = Path(figure_path)
     figure_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -884,9 +921,11 @@ def plot_horizontal_baseline_validation(
 
 
 def piece_counts(matched: pd.DataFrame, limit: int = 5) -> List[dict]:
+    """返回命中历元数最多的前 ``limit`` 个地图片段。"""
     counts = matched["map_piece"].value_counts().head(limit)
     return [{"map_piece": name, "epochs": int(count)} for name, count in counts.items()]
 
 
 def iter_default_full_baselines(results_dir: Union[str, Path], pattern: str) -> Iterable[Path]:
+    """按文件名排序返回结果目录中匹配 glob 模式的 baseline 文件。"""
     return sorted(Path(results_dir).glob(pattern))

@@ -1,3 +1,10 @@
+"""分析地图匹配异常、定位连续性和指定坐标段的重复通过情况。
+
+核心流程先以点到固定中心线距离识别异常历元，再按时间间隔合并成区段；
+随后可结合 RINEX 观测、定位解时间轴和空间走廊判断异常是否持续、是否伴随
+数据中断，以及多车多圈是否可重复。函数只返回表格，不直接生成报告图片。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,14 +14,20 @@ import numpy as np
 import pandas as pd
 
 
-# The real coordinate segment contains a maximum 26 s positioning gap. A 9 s
-# margin keeps that interrupted traversal together without allowing arbitrary
-# cross-visit endpoint pairing.
+# ============================== 常用调整区 ==============================
+# 实际坐标段中定位解最大中断为 26 秒；额外留 9 秒余量可让一次中断通过仍被
+# 识别为同次访问，又不会把相隔很久的两次访问错误配成同一次通过。
 MAX_VISIT_GAP_S = 35.0
 
 
 @dataclass(frozen=True)
 class AnomalyRules:
+    """异常区段判定阈值，距离单位为米、时间单位为秒。
+
+    高于 ``distance_threshold_m`` 的历元视为异常；相邻异常间隔不超过
+    ``merge_gap_s`` 时合并。合并段首尾时长严格大于
+    ``persistent_duration_s`` 才标为“持续异常段”。
+    """
     distance_threshold_m: float = 5.0
     merge_gap_s: float = 3.0
     persistent_duration_s: float = 10.0
@@ -94,7 +107,12 @@ def detect_anomaly_segments(
     matched: pd.DataFrame,
     rules: AnomalyRules = AnomalyRules(),
 ) -> pd.DataFrame:
-    """Detect and summarize merged high-distance anomaly intervals."""
+    """识别并汇总某辆车的高距离异常区段。
+
+    输入必须以无 NaT 的时间索引，并包含米制 ``distance_m``。区段统计窗口
+    覆盖首末异常历元之间的所有记录，因此“异常历元数”可能小于“区段历元数”。
+    没有异常时返回带固定列名的空表。
+    """
     if "distance_m" not in matched.columns:
         raise ValueError("matched must contain distance_m")
     if not isinstance(matched.index, pd.DatetimeIndex) or matched.index.hasnans:
@@ -140,7 +158,7 @@ def detect_anomaly_segments(
 
 
 def anomaly_mask(index: pd.Index, segments: pd.DataFrame) -> pd.Series:
-    """Return a mask covering every timestamp in each anomaly interval."""
+    """把所有异常区段首尾之间的时间标为 True，返回与输入索引对齐的掩码。"""
     timestamps = pd.DatetimeIndex(index)
     mask = pd.Series(False, index=index)
     for _, row in segments.iterrows():
@@ -151,7 +169,7 @@ def anomaly_mask(index: pd.Index, segments: pd.DataFrame) -> pd.Series:
 
 
 def summarize_anomaly_segments(detail: pd.DataFrame) -> pd.DataFrame:
-    """Summarize detected anomaly intervals for every experiment vehicle."""
+    """按固定的主站、从站1、从站2顺序汇总异常段数和最大距离。"""
     rows = []
     for vehicle in VEHICLES:
         vehicle_detail = detail[detail["对象"] == vehicle]
@@ -170,7 +188,7 @@ def summarize_anomaly_segments(detail: pd.DataFrame) -> pd.DataFrame:
 def persistent_intervals_by_vehicle(
     detail: pd.DataFrame,
 ) -> dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]]:
-    """Return ordered persistent anomaly intervals for every experiment vehicle."""
+    """返回每辆车按时间排序的持续异常区间；没有异常的车辆仍保留空列表。"""
     intervals = {vehicle: [] for vehicle in VEHICLES}
     persistent = detail[detail["异常类型"] == "持续异常段"].sort_values(
         ["对象", "开始时间", "结束时间"]
@@ -185,7 +203,7 @@ def persistent_intervals_by_vehicle(
 
 
 def _local_xy(lon, lat, reference_lon, reference_lat):
-    """Approximate longitude/latitude as local metric east/north coordinates."""
+    """将小范围经纬度近似为参考点局部东/北坐标（米）。"""
     radius_m = 6371008.8
     lon_values = np.asarray(lon, dtype=float)
     lat_values = np.asarray(lat, dtype=float)
@@ -208,7 +226,11 @@ def coordinate_corridor_mask(
     lateral_buffer_m: float = 20.0,
     endpoint_extension_m: float = 10.0,
 ):
-    """Return points inside a buffered finite corridor between two endpoints."""
+    """判断点是否落在两个端点形成的有限缓冲走廊内。
+
+    横向距离不超过 ``lateral_buffer_m``，纵向范围允许在两端各外延
+    ``endpoint_extension_m``。两端必须有限且不重合。
+    """
     lateral_buffer_m = _positive_finite("lateral_buffer_m", lateral_buffer_m)
     endpoint_extension_m = _positive_finite(
         "endpoint_extension_m", endpoint_extension_m
@@ -239,12 +261,13 @@ def coordinate_corridor_mask(
 
 
 def _endpoint_distance_m(lon, lat, endpoint):
-    """Return local horizontal distances from points to one lon/lat endpoint."""
+    """计算各经纬度点到指定端点的局部水平距离（米）。"""
     x, y = _local_xy(lon, lat, endpoint[0], endpoint[1])
     return np.hypot(x, y)
 
 
 def _positive_finite(name: str, value) -> float:
+    """把阈值转为 float，并确保其为正有限数。"""
     numeric = float(value)
     if not np.isfinite(numeric) or numeric <= 0:
         raise ValueError(f"{name} must be a positive finite number")
@@ -264,11 +287,12 @@ def find_coordinate_segment_passes(
     maximum_passage_duration_s: float = 120.0,
     minimum_partial_progress_fraction: float = 0.25,
 ) -> pd.DataFrame:
-    """Find one complete coordinate-corridor passage in each vehicle lap.
+    """在每个圈次窗口内寻找一次坐标走廊通过。
 
-    Endpoint candidates are paired only when they form a complete traversal
-    within ``maximum_passage_duration_s``. This prevents endpoints from two
-    separate visits from being combined when a lap window contains extra data.
+    起终点候选只能在同一次空间访问中、且通过时长不超过
+    ``maximum_passage_duration_s`` 时配对，防止把两次访问的端点拼接起来。
+    最后一圈若恰因定位中断而结束，可在至少两个历元且已完成指定比例进度时
+    保留为“不完整通过”。返回通过时段、最大定位间隔及端点距离等固定列。
     """
     if not {"lon", "lat"}.issubset(trajectory.columns):
         raise ValueError("trajectory must contain lon and lat columns")
@@ -483,11 +507,11 @@ def continuity_metrics(
     end,
     nominal_interval_s: float | None = None,
 ) -> dict[str, object]:
-    """Measure epoch continuity inside a requested window.
+    """计算请求时间窗内的历元连续性。
 
-    The theoretical count always covers the complete requested window. Missing
-    epochs at the window boundaries affect completeness, but only gaps between
-    adjacent observed epochs can count as interruptions.
+    理论历元数覆盖完整请求窗口，所以边界缺测会降低完整率；“中断次数”只由
+    实际相邻历元间隔超过名义间隔判断。未指定名义采样间隔时使用全序列时间差
+    中位数，单位为秒。
     """
     requested_start = pd.Timestamp(start)
     requested_end = pd.Timestamp(end)
@@ -586,7 +610,12 @@ def diagnose_continuity_windows(
 
 
 def build_rinex_epoch_summary(obs_path, start=None, end=None) -> pd.DataFrame:
-    """Load a RINEX observation file into a unique, ordered epoch summary."""
+    """读取 RINEX 观测并生成唯一、有序的逐历元质量摘要。
+
+    可选时间窗必须同时提供起止值。卫星数按任一观测值存在计数；SNR 汇总所有
+    S 类观测；GPS L1 多普勒可用要求 D1C/S1C 同时有限且 S1C≥30 dB-Hz。
+    重复时间戳会合并为一个历元。
+    """
     import georinex as gr
 
     if (start is None) != (end is None):
@@ -659,6 +688,7 @@ def build_rinex_epoch_summary(obs_path, start=None, end=None) -> pd.DataFrame:
 
 
 def _merge_duplicate_rinex_epochs(frame: pd.DataFrame) -> pd.DataFrame:
+    """合并重复 RINEX 历元：卫星取并集，SNR/多普勒采用保守汇总规则。"""
     rows = []
     for timestamp, group in frame.groupby(level=0, sort=True):
         observed_sats = tuple(sorted({sat for sats in group["observed_sats"] for sat in sats}))
@@ -684,7 +714,7 @@ def common_satellite_metrics(
     start,
     end,
 ) -> dict[str, object]:
-    """Summarize base-rover satellite intersection at exact shared epochs."""
+    """在完全相同的时间戳上统计主从站共同卫星数的最小值和中位数。"""
     start = pd.Timestamp(start)
     end = pd.Timestamp(end)
     base = base_summary.loc[start:end, ["observed_sats"]].rename(columns={"observed_sats": "base_sats"})

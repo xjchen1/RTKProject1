@@ -1,3 +1,9 @@
+"""在 UTM 平面上构造固定轨道中心线并完成轨迹最近点匹配。
+
+正式环形道流程使用 EPSG:32650（UTM 50N）计算米制平面距离；线路纵向位置
+不重新累计几何长度，而是插值电子地图第 5 列（索引 4）的正式里程。
+"""
+
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -10,6 +16,11 @@ from .map_validation import MapPiece
 
 @dataclass(frozen=True)
 class UtmTrack:
+    """固定 UTM 轨道。
+
+    ``lon/lat`` 单位为度，``easting_m/northing_m/station_m`` 单位为米；
+    ``segment_piece`` 与线段一一对应，所以长度比轨道点数组少 1。
+    """
     epsg: int
     lon: np.ndarray
     lat: np.ndarray
@@ -20,10 +31,15 @@ class UtmTrack:
 
     @property
     def loop_length_m(self) -> float:
+        """返回最后一个正式里程值，即闭合轨道全长（米）。"""
         return float(self.station_m[-1])
 
 
 def _official_station(piece: MapPiece, column: int = 4) -> np.ndarray:
+    """读取地图片段的正式累计里程列，并归零到该片段起点。
+
+    里程必须数量匹配、全部有限、单调不减且总长为正，否则拒绝建立正式轨道。
+    """
     try:
         station = np.asarray([float(row[column]) for row in piece.columns], dtype=float)
     except (IndexError, TypeError, ValueError) as exc:
@@ -44,6 +60,12 @@ def build_fixed_utm_track(
     epsg: int = 32650,
     connection_tolerance_m: float = 0.5,
 ) -> UtmTrack:
+    """按指定顺序拼接地图片段，构造唯一的固定 UTM 轨道。
+
+    ``ordered_piece_names`` 的顺序决定轨道方向。相邻片段首尾距离超过
+    ``connection_tolerance_m``（米）时抛错；后续片段跳过重复连接点，但仍
+    保留每条线段的来源文件名。默认 EPSG:32650 只适用于本项目所在分区。
+    """
     by_name = {piece.name: piece for piece in pieces}
     ordered = [by_name[name] for name in ordered_piece_names]
     forward = Transformer.from_crs("EPSG:4326", f"EPSG:{epsg}", always_xy=True)
@@ -83,6 +105,13 @@ def build_fixed_utm_track(
 
 
 def match_trajectory_to_utm_track(trajectory: pd.DataFrame, track: UtmTrack) -> pd.DataFrame:
+    """把每个轨迹历元投影到固定 UTM 轨道的最近有限线段。
+
+    对每段 AB 计算 ``t=clip((P-A)·(B-A)/|B-A|², 0, 1)``，再选择距离
+    最小的投影点。``official_station_m`` 在线段两端正式里程间插值；
+    ``vertical_track_error_m`` 与 ``distance_m`` 均为水平最近距离（米）。
+    输入索引原样作为输出时间索引，存在的 ``h/Q/ns`` 字段会被带回。
+    """
     required = {"lon", "lat"}
     missing = required - set(trajectory.columns)
     if missing:
@@ -138,6 +167,11 @@ def match_trajectory_to_utm_track(trajectory: pd.DataFrame, track: UtmTrack) -> 
 
 
 def unwrap_closed_station(station, origin_station_m: float, loop_length_m: float) -> np.ndarray:
+    """将闭环 ``[0, L]`` 里程展开为相对起点的连续有符号里程。
+
+    相邻里程差先归一到 ``[-L/2, L/2)``，因此跨越零点不会产生约一整圈的
+    假跳变；算法假设相邻历元真实移动不超过半圈。返回值单位与输入一致（米）。
+    """
     station = np.asarray(station, dtype=float)
     if station.ndim != 1 or len(station) == 0 or loop_length_m <= 0.0:
         raise ValueError("station must be a non-empty vector and loop length must be positive")

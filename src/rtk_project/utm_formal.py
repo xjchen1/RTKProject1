@@ -1,3 +1,9 @@
+"""基于固定 UTM 中心线生成正式速度、圈次和相对里程数据。
+
+这里是正式报告的统一纵向里程口径。所有计算都使用电子地图正式里程列，
+而不是轨迹点之间的直线距离或 RTK baseline 长度。
+"""
+
 import numpy as np
 import pandas as pd
 
@@ -5,6 +11,7 @@ from .utm_map_matching import unwrap_closed_station
 
 
 def _require_columns(frame: pd.DataFrame, columns, label: str) -> None:
+    """校验 DataFrame 非空且包含指定列，错误信息带业务标签。"""
     missing = set(columns) - set(frame.columns)
     if missing:
         raise ValueError(f"{label} is missing required columns: {sorted(missing)}")
@@ -13,6 +20,12 @@ def _require_columns(frame: pd.DataFrame, columns, label: str) -> None:
 
 
 def compute_official_projected_speed(matched: pd.DataFrame, loop_length_m: float) -> pd.DataFrame:
+    """用展开后的正式里程差计算中心线投影速度。
+
+    速度为相邻历元绝对沿线位移除以时间差；时间差不大于 0 或超过 2 秒时
+    置为 NaN，避免倒序或数据中断造成虚假速度。输出同时包含 m/s、km/h、
+    居中 5 历元中值、时间差、步长和连续里程。
+    """
     _require_columns(matched, {"official_station_m"}, "matched")
     station = pd.to_numeric(matched["official_station_m"], errors="raise").to_numpy(dtype=float)
     continuous = unwrap_closed_station(station, float(station[0]), loop_length_m)
@@ -46,6 +59,11 @@ def build_official_lap_rows(
     common_origin_station_m: float,
     loop_length_m: float,
 ):
+    """生成某辆车第 1–3 圈的正式起始记录。
+
+    所有车辆共用主站正式起点的空间里程作为零点。第 2/3 圈取连续里程
+    首次达到 1/2 个闭环长度的历元；未完成对应圈次时不生成该行。
+    """
     _require_columns(matched, {"official_station_m"}, "matched")
     station = pd.to_numeric(matched["official_station_m"], errors="raise").to_numpy(dtype=float)
     continuous = unwrap_closed_station(station, common_origin_station_m, loop_length_m)
@@ -81,6 +99,12 @@ def build_official_mileage_detail(
     rover_matched: pd.DataFrame,
     loop_length_m: float,
 ) -> pd.DataFrame:
+    """按共同历元计算从站相对主站的有符号累计里程差。
+
+    两车均从主站首个共同历元的正式里程展开。``rover-base`` 为正表示从站
+    在轨道正方向上领先，负值表示落后。``main_loop_valid_epoch`` 要求两车
+    到中心线距离都不超过 5 米；该指标描述沿线位置，不是直线基线长度。
+    """
     required = ["official_station_m", "distance_m"]
     _require_columns(base_matched, required, "base_matched")
     _require_columns(rover_matched, required, "rover_matched")
