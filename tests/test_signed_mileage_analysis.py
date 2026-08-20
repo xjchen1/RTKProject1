@@ -2,17 +2,22 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from PIL import Image, ImageChops
 import pytest
 
 from rtk_project.signed_mileage_analysis import (
+    AnalysisInputs,
     InputConsistencyError,
+    build_analysis_notes,
     build_bin_edges,
     build_candidate_bins,
     derive_upper_half_station_range,
     load_loop_length,
     merge_candidate_intervals,
+    plot_signed_error_mileage,
     summarize_regions,
     summarize_vehicle_bins,
+    symmetric_y_limit,
     validate_vehicle_sources,
 )
 from rtk_project.utm_map_matching import UtmTrack
@@ -360,3 +365,114 @@ def test_region_summary_keeps_zero_share_outside_positive_and_negative() -> None
     assert upper["dominant_sign"] == 0
     assert other["abs_gt_5m_count"] == 1
     assert other["abs_gt_5m_ratio"] == 1.0
+
+
+def test_symmetric_y_limit_uses_five_percent_padding_and_integer_ceiling() -> None:
+    frames = {
+        "主站": pd.DataFrame(
+            {"signed_cross_track_m": [-9.0, 20.21]}
+        )
+    }
+
+    assert symmetric_y_limit(frames) == 22.0
+
+
+def _plot_fixture() -> tuple[dict[str, pd.DataFrame], pd.DataFrame, pd.DataFrame]:
+    frames = {
+        vehicle: pd.DataFrame(
+            {
+                "official_station_m": [10.0, 40.0, 60.0, 90.0],
+                "signed_cross_track_m": [1.0, 2.0, 3.0, 4.0],
+            }
+        )
+        for vehicle in ("主站", "从站1", "从站2")
+    }
+    binned = summarize_vehicle_bins(frames, build_bin_edges(100.0))
+    intervals = pd.DataFrame(
+        [
+            {
+                "interval_id": "C01",
+                "start_mileage": 0.0,
+                "end_mileage": 100.0,
+                "number_of_bins": 2,
+                "common_sign": 1,
+                "median_typical_bias": 2.5,
+                "max_typical_bias": 3.5,
+                "crosses_loop_origin": False,
+                "overlap_upper_half_m": 60.0,
+                "overlap_upper_half_ratio": 0.6,
+            }
+        ]
+    )
+    return frames, binned, intervals
+
+
+def test_shared_renderer_outputs_same_size_base_and_diagnostic_figures(
+    tmp_path: Path,
+) -> None:
+    frames, binned, intervals = _plot_fixture()
+    base = tmp_path / "base.png"
+    diagnostic = tmp_path / "diagnostic.png"
+    y_limit = symmetric_y_limit(frames)
+
+    plot_signed_error_mileage(
+        frames,
+        binned,
+        intervals,
+        100.0,
+        (20.0, 80.0),
+        base,
+        show_candidates=False,
+        y_limit_m=y_limit,
+    )
+    plot_signed_error_mileage(
+        frames,
+        binned,
+        intervals,
+        100.0,
+        (20.0, 80.0),
+        diagnostic,
+        show_candidates=True,
+        y_limit_m=y_limit,
+    )
+
+    with Image.open(base) as base_image, Image.open(diagnostic) as diag_image:
+        assert base_image.size == diag_image.size
+        assert base_image.width > 1500
+        white = Image.new("RGB", base_image.size, "white")
+        assert ImageChops.difference(base_image.convert("RGB"), white).getbbox()
+        assert ImageChops.difference(
+            base_image.convert("RGB"), diag_image.convert("RGB")
+        ).getbbox()
+
+
+def test_analysis_notes_include_evidence_and_prohibit_causal_claims() -> None:
+    frames, binned, intervals = _plot_fixture()
+    candidate_bins = build_candidate_bins(
+        binned.assign(count=5, dominant_sign_ratio=1.0)
+    )
+    region_summary = summarize_regions(frames, 100.0, (20.0, 80.0))
+    inputs = AnalysisInputs(
+        frames=frames,
+        loop_length_m=100.0,
+        signed_paths={vehicle: Path(f"{vehicle}_signed.csv") for vehicle in frames},
+        matched_paths={vehicle: Path(f"{vehicle}_matched.csv") for vehicle in frames},
+    )
+
+    notes = build_analysis_notes(
+        inputs,
+        binned,
+        candidate_bins,
+        intervals,
+        region_summary,
+        (19.8, 80.2),
+        (20.0, 80.0),
+        5.0,
+    )
+
+    assert "全环同侧偏置" in notes
+    assert "空间集中偏置候选区间" in notes
+    assert "Top 25%" in notes
+    assert "不是统计显著性检验" in notes
+    assert "不能证明" in notes
+    assert "证明存在第二条轨道" not in notes

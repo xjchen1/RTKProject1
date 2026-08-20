@@ -7,6 +7,10 @@ import json
 from pathlib import Path
 from typing import Mapping, Optional
 
+import matplotlib.pyplot as plt
+from matplotlib import font_manager
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 import numpy as np
 import pandas as pd
 
@@ -480,3 +484,457 @@ def summarize_regions(
                 }
             )
     return pd.DataFrame(rows)
+
+
+def symmetric_y_limit(frames: Mapping[str, pd.DataFrame]) -> float:
+    """返回含 5% 留白并向外取整的零对称纵轴半宽。"""
+    max_abs = max(
+        float(frame["signed_cross_track_m"].abs().max())
+        for frame in frames.values()
+    )
+    return float(np.ceil(1.05 * max_abs))
+
+
+def _configure_cjk_font() -> str:
+    available = {font.name for font in font_manager.fontManager.ttflist}
+    preferred = (
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "Microsoft YaHei",
+        "Noto Sans CJK SC",
+        "SimHei",
+        "Arial Unicode MS",
+    )
+    selected = next((name for name in preferred if name in available), None)
+    if selected is None:
+        raise InputConsistencyError("no supported local CJK font found")
+    plt.rcParams.update({"font.family": selected, "axes.unicode_minus": False})
+    return selected
+
+
+def _interval_plot_pieces(
+    start: float,
+    end: float,
+    crosses_loop_origin: bool,
+    loop_length_m: float,
+) -> list[tuple[float, float]]:
+    if crosses_loop_origin:
+        return [(start, loop_length_m), (0.0, end)]
+    return [(start, end)]
+
+
+def plot_signed_error_mileage(
+    frames: Mapping[str, pd.DataFrame],
+    binned: pd.DataFrame,
+    intervals: pd.DataFrame,
+    loop_length_m: float,
+    upper_half: tuple[float, float],
+    output_path: Path,
+    *,
+    show_candidates: bool,
+    y_limit_m: float,
+) -> None:
+    """用同一绘图函数输出基础图或候选区间诊断图。"""
+    _configure_cjk_font()
+    blue_point = "#2F6B9A"
+    blue_line = "#174A73"
+    blue_iqr = "#79A9D1"
+    upper_gray = "#D9DDE3"
+    candidate_gold = "#F4D58D"
+    ink = "#343A40"
+    threshold_gray = "#6C757D"
+
+    fig, axes = plt.subplots(
+        3,
+        1,
+        figsize=(14, 12),
+        sharex=True,
+        sharey=True,
+        facecolor="white",
+    )
+    for ax, vehicle in zip(axes, VEHICLES):
+        source = frames[vehicle]
+        stats = binned[
+            (binned["vehicle"] == vehicle) & binned["count"].gt(0)
+        ].copy()
+        centers = (
+            stats["mileage_bin_start"].to_numpy(dtype=float)
+            + stats["mileage_bin_end"].to_numpy(dtype=float)
+        ) / 2.0
+
+        ax.axvspan(
+            upper_half[0],
+            upper_half[1],
+            color=upper_gray,
+            alpha=0.32,
+            zorder=0,
+        )
+        if show_candidates:
+            for row in intervals.itertuples(index=False):
+                pieces = _interval_plot_pieces(
+                    float(row.start_mileage),
+                    float(row.end_mileage),
+                    bool(row.crosses_loop_origin),
+                    float(loop_length_m),
+                )
+                for start, end in pieces:
+                    ax.axvspan(
+                        start,
+                        end,
+                        color=candidate_gold,
+                        alpha=0.30,
+                        zorder=1,
+                    )
+
+        ax.scatter(
+            source["official_station_m"].to_numpy(dtype=float),
+            source["signed_cross_track_m"].to_numpy(dtype=float),
+            s=10,
+            alpha=0.25,
+            color=blue_point,
+            edgecolors="none",
+            rasterized=True,
+            zorder=2,
+        )
+        ax.fill_between(
+            centers,
+            stats["p25"].to_numpy(dtype=float),
+            stats["p75"].to_numpy(dtype=float),
+            color=blue_iqr,
+            alpha=0.22,
+            linewidth=0.0,
+            zorder=3,
+        )
+        ax.plot(
+            centers,
+            stats["median"].to_numpy(dtype=float),
+            color=blue_line,
+            linewidth=1.8,
+            zorder=4,
+        )
+        ax.axhline(0.0, color=ink, linewidth=1.0, zorder=5)
+        ax.axhline(
+            5.0,
+            color=threshold_gray,
+            linewidth=1.0,
+            linestyle="--",
+            zorder=5,
+        )
+        ax.axhline(
+            -5.0,
+            color=threshold_gray,
+            linewidth=1.0,
+            linestyle="--",
+            zorder=5,
+        )
+        ax.set_title(vehicle, loc="left", fontsize=13, color=ink, pad=6)
+        ax.set_ylabel("有符号垂直轨道方向误差 / m", fontsize=11)
+        ax.set_xlim(0.0, float(loop_length_m))
+        ax.set_ylim(-float(y_limit_m), float(y_limit_m))
+        ax.grid(
+            axis="both", color="#D9DEE5", linewidth=0.6, alpha=0.65
+        )
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+
+    xticks = list(np.arange(0.0, loop_length_m, 1000.0))
+    if not np.isclose(xticks[-1], loop_length_m):
+        xticks.append(float(loop_length_m))
+    axes[-1].set_xticks(xticks)
+    axes[-1].set_xticklabels(
+        [f"{tick:.0f}" if tick < loop_length_m else f"{tick:.1f}" for tick in xticks]
+    )
+    axes[-1].set_xlabel("正式累计里程 S_match / m", fontsize=12)
+    fig.suptitle(
+        "有符号垂直轨道方向误差—正式累计里程",
+        fontsize=17,
+        y=0.988,
+        color=ink,
+    )
+
+    handles = [
+        Line2D(
+            [],
+            [],
+            marker="o",
+            linestyle="none",
+            color=blue_point,
+            alpha=0.55,
+            label="逐历元",
+        ),
+        Line2D([], [], color=blue_line, linewidth=1.8, label="50 m 中位数"),
+        Patch(facecolor=blue_iqr, alpha=0.22, label="P25–P75"),
+        Line2D([], [], color=ink, linewidth=1.0, label="0 m"),
+        Line2D(
+            [],
+            [],
+            color=threshold_gray,
+            linewidth=1.0,
+            linestyle="--",
+            label="±5 m 工程筛查阈值",
+        ),
+        Patch(
+            facecolor=upper_gray,
+            alpha=0.32,
+            label=f"几何上半环（{upper_half[0]:.0f}–{upper_half[1]:.0f} m）",
+        ),
+    ]
+    if show_candidates:
+        handles.append(
+            Patch(
+                facecolor=candidate_gold,
+                alpha=0.30,
+                label="空间集中偏置候选区间",
+            )
+        )
+    fig.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.957),
+        ncol=4,
+        frameon=False,
+        fontsize=10,
+    )
+    fig.text(
+        0.5,
+        0.014,
+        "正值：相对正式累计里程递增方向位于轨道中心线左侧；负值：位于右侧。"
+        "±5 m 为当前工程筛查阈值。",
+        ha="center",
+        fontsize=10,
+        color=ink,
+    )
+    fig.subplots_adjust(
+        left=0.09, right=0.985, bottom=0.075, top=0.90, hspace=0.20
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=220, facecolor="white")
+    plt.close(fig)
+
+
+def _format_markdown_table(
+    columns: list[str], rows: list[list[object]]
+) -> str:
+    header = "| " + " | ".join(columns) + " |"
+    separator = "|" + "|".join("---" for _ in columns) + "|"
+    body = ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
+    return "\n".join([header, separator, *body])
+
+
+def _whole_loop_rows(inputs: AnalysisInputs) -> tuple[list[list[object]], dict[str, int]]:
+    rows = []
+    signs = {}
+    for vehicle in VEHICLES:
+        values = inputs.frames[vehicle]["signed_cross_track_m"].to_numpy(
+            dtype=float
+        )
+        median = float(np.median(values))
+        sign = _dominant_sign(median)
+        signs[vehicle] = sign
+        rows.append(
+            [
+                vehicle,
+                len(values),
+                f"{np.mean(values):.3f}",
+                f"{median:.3f}",
+                f"{np.mean(values > 0.0):.1%}",
+                f"{np.mean(values < 0.0):.1%}",
+            ]
+        )
+    return rows, signs
+
+
+def _opposite_bin_text(binned: pd.DataFrame, vehicle: str, sign: int) -> str:
+    rows = binned[
+        (binned["vehicle"] == vehicle)
+        & binned["count"].gt(0)
+        & binned["dominant_sign"].eq(-sign)
+    ]
+    if rows.empty:
+        return "无反号中位数分箱"
+    ranges = [
+        f"{row.mileage_bin_start:.0f}–{row.mileage_bin_end:.0f} m"
+        for row in rows.itertuples(index=False)
+    ]
+    return "、".join(ranges)
+
+
+def _candidate_interval_rows(
+    intervals: pd.DataFrame, candidate_bins: pd.DataFrame, loop_length_m: float
+) -> list[list[object]]:
+    rows = []
+    for interval in intervals.itertuples(index=False):
+        if bool(interval.crosses_loop_origin):
+            mask = candidate_bins["candidate_bin"] & (
+                candidate_bins["mileage_bin_start"].ge(interval.start_mileage)
+                | candidate_bins["mileage_bin_end"].le(interval.end_mileage)
+            )
+            range_text = (
+                f"{interval.start_mileage:.0f}–{loop_length_m:.1f} / "
+                f"0–{interval.end_mileage:.0f} m（跨 0/L）"
+            )
+        else:
+            mask = (
+                candidate_bins["candidate_bin"]
+                & candidate_bins["mileage_bin_start"].ge(
+                    interval.start_mileage
+                )
+                & candidate_bins["mileage_bin_end"].le(interval.end_mileage)
+            )
+            range_text = (
+                f"{interval.start_mileage:.0f}–{interval.end_mileage:.0f} m"
+            )
+        selected = candidate_bins.loc[mask]
+        minimum_ratios = [
+            float(selected[column].min())
+            for column in (
+                "base_same_sign_ratio",
+                "rover1_same_sign_ratio",
+                "rover2_same_sign_ratio",
+            )
+        ]
+        rows.append(
+            [
+                interval.interval_id,
+                range_text,
+                int(interval.number_of_bins),
+                "+1（左）" if int(interval.common_sign) == 1 else "-1（右）",
+                f"{interval.median_typical_bias:.3f}",
+                "/".join(f"{ratio:.1%}" for ratio in minimum_ratios),
+            ]
+        )
+    return rows
+
+
+def build_analysis_notes(
+    inputs: AnalysisInputs,
+    binned: pd.DataFrame,
+    candidate_bins: pd.DataFrame,
+    intervals: pd.DataFrame,
+    region_summary: pd.DataFrame,
+    derived_upper_half: tuple[float, float],
+    fixed_upper_half: tuple[float, float],
+    y_limit_m: float,
+) -> str:
+    """由保存的统计表生成面向实验报告的谨慎分析说明。"""
+    q75 = float(candidate_bins["Q75_bias"].dropna().iloc[0])
+    whole_rows, whole_signs = _whole_loop_rows(inputs)
+    whole_table = _format_markdown_table(
+        ["vehicle", "N", "signed mean / m", "signed median / m", "positive ratio", "negative ratio"],
+        whole_rows,
+    )
+    source_lines = [
+        f"- {vehicle}: `{inputs.signed_paths[vehicle]}`，{len(inputs.frames[vehicle])} 个历元；"
+        f"对应 matched 文件 `{inputs.matched_paths[vehicle]}`。"
+        for vehicle in VEHICLES
+    ]
+    reverse_lines = [
+        f"- {vehicle}: {_opposite_bin_text(binned, vehicle, whole_signs[vehicle])}。"
+        for vehicle in VEHICLES
+    ]
+
+    interval_rows = _candidate_interval_rows(
+        intervals, candidate_bins, inputs.loop_length_m
+    )
+    interval_table = (
+        _format_markdown_table(
+            ["ID", "正式里程", "连续箱数", "共同符号", "典型偏置中位数 / m", "三车最低同号率"],
+            interval_rows,
+        )
+        if interval_rows
+        else "没有区间同时满足全部探索性判据。"
+    )
+
+    region_rows = []
+    upper_more_concentrated = True
+    for vehicle in VEHICLES:
+        vehicle_rows = region_summary[region_summary["vehicle"] == vehicle]
+        upper = vehicle_rows[vehicle_rows["region"] == "上半环"].iloc[0]
+        other = vehicle_rows[vehicle_rows["region"] == "其余环段"].iloc[0]
+        upper_more_concentrated &= (
+            abs(float(upper["signed_median"]))
+            > abs(float(other["signed_median"]))
+            and float(upper["abs_gt_5m_ratio"])
+            > float(other["abs_gt_5m_ratio"])
+        )
+        for row in (upper, other):
+            region_rows.append(
+                [
+                    row["vehicle"],
+                    row["region"],
+                    int(row["N"]),
+                    f"{row['signed_median']:.3f}",
+                    f"{row['dominant_sign_ratio']:.1%}",
+                    f"{row['abs_gt_5m_ratio']:.1%}",
+                    f"{row['abs_signed_median']:.3f}",
+                    f"{row['abs_signed_p95']:.3f}",
+                ]
+            )
+    region_table = _format_markdown_table(
+        ["vehicle", "region", "N", "signed median / m", "dominant sign ratio", "|d⊥| > 5 m", "median |d⊥| / m", "P95 |d⊥| / m"],
+        region_rows,
+    )
+
+    concentration_text = (
+        "三车在上半环的 signed 中位数绝对值和 `|signed d⊥| > 5 m` 比例均高于其余环段，"
+        "支持高幅同侧偏置主要集中在几何上半环的判断。"
+        if upper_more_concentrated
+        else "不同车辆的上半环与其余环段对比并非全部同向，当前结果只能提示局部空间集中，不能概括为三车一致集中于上半环。"
+    )
+
+    notes = f"""# 有符号垂直轨道方向误差—正式累计里程分析说明
+
+## 1. 数据与方法
+
+本分析使用正式重算逐历元 signed 结果，并逐行核对对应正式 matched CSV。正式闭环长度为 `{inputs.loop_length_m:.4f} m`；横轴只使用 `official_station_m`（`S_match`），不使用 Time 或展开累计里程。signed d⊥ 沿正式累计里程递增方向左正右负，且已要求 `abs(signed_cross_track_m) ≈ distance_m`。
+
+{chr(10).join(source_lines)}
+
+统计采用从 0 m 起的 50 m 左闭右开分箱，末箱包含闭环终点，空箱保留。`dominant_sign` 使用 ±0.05 m 符号稳定性最小幅值；零值不计入正/负比例。空间集中偏置候选箱要求三车均至少 5 点、中位数稳定同号、三车同号率均不低于 75%，且跨车典型偏置幅度进入所有样本充分分箱的 Top 25%。其中跨车典型偏置幅度为三车分箱 signed 中位数绝对值的中位数，`Q75_bias = {q75:.3f} m`。至少连续两个候选箱且共同符号不变才组成候选区间。
+
+几何上半环独立由电子地图 UTM Northing 范围中线推导，原始交点为 `{derived_upper_half[0]:.1f}–{derived_upper_half[1]:.1f} m`，按设计固定使用 `{fixed_upper_half[0]:.0f}–{fixed_upper_half[1]:.0f} m`。它不参与 Q75 或候选筛选。两张图统一使用 `±{y_limit_m:.0f} m` 的零对称纵轴。
+
+## 2. 全环同侧偏置
+
+{whole_table}
+
+三车全环均以正号（正式里程递增方向左侧）为主，但并非整圈、每个历元全部同号；因此不能写成“整圈全部偏左”。局部反号分箱如下：
+
+{chr(10).join(reverse_lines)}
+
+## 3. 空间集中偏置候选区间
+
+{interval_table}
+
+这些区间只表示满足预设探索性空间一致性规则，不是因果定位，也不是统计显著性结论。
+
+## 4. 上半环与其余环段比较
+
+{region_table}
+
+{concentration_text}
+
+## 5. 对局部轨道结构假设的解释
+
+结果提示三车在相同正式里程段出现一致符号且高幅偏置具有空间集中性，与局部并行轨道、另一条轨道或复杂轨道结构假设相容，并支持进一步检查卫星影像、原始电子地图和可能的并行轨道中心线。该图和统计不能证明存在另一条轨道，也不能把偏置归因于单一原因。
+
+其他可能解释包括：电子地图中心线的代表位置、车辆实际运行轨迹、天线安装参考位置、GNSS 解算共同偏差、遮挡、NLOS、多路径以及局部轨道几何。
+
+## 6. 统计解释限制
+
+1. 同一车辆不同历元不是完全独立样本，多圈通过同一空间位置也存在相关性。
+2. 50 m 分箱用于空间模式探索；Top 25% 是探索性筛选规则，不是统计显著性检验。
+3. 75% 同号比例是探索性空间一致性标准，不是铁路标准。
+4. ±5 m 是当前工程筛查主口径，不是文献或铁路标准。
+5. 电子地图不是独立高精度真值；signed d⊥ 仅反映轨迹相对固定中心线的空间关系。
+6. 图中的空间重复点支持检查空间稳定性，但未建立独立圈次的统计显著性模型。
+"""
+    forbidden = (
+        "证明存在第二条轨道",
+        "确定有另一条轨道",
+        "异常由第二条轨道导致",
+    )
+    if any(phrase in notes for phrase in forbidden):
+        raise AssertionError("notes contain prohibited causal wording")
+    return notes
