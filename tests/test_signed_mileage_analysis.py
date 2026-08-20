@@ -8,6 +8,7 @@ import pytest
 from rtk_project.signed_mileage_analysis import (
     AnalysisInputs,
     InputConsistencyError,
+    _mileage_ticks,
     build_analysis_notes,
     build_bin_edges,
     build_candidate_bins,
@@ -377,6 +378,20 @@ def test_symmetric_y_limit_uses_five_percent_padding_and_integer_ceiling() -> No
     assert symmetric_y_limit(frames) == 22.0
 
 
+def test_mileage_ticks_keep_loop_endpoint_without_overlapping_last_thousand() -> None:
+    assert _mileage_ticks(8354.0688) == [
+        0.0,
+        1000.0,
+        2000.0,
+        3000.0,
+        4000.0,
+        5000.0,
+        6000.0,
+        7000.0,
+        8354.0688,
+    ]
+
+
 def _plot_fixture() -> tuple[dict[str, pd.DataFrame], pd.DataFrame, pd.DataFrame]:
     frames = {
         vehicle: pd.DataFrame(
@@ -419,8 +434,8 @@ def test_shared_renderer_outputs_same_size_base_and_diagnostic_figures(
         frames,
         binned,
         intervals,
-        100.0,
-        (20.0, 80.0),
+        8354.0688,
+        (2280.0, 6380.0),
         base,
         show_candidates=False,
         y_limit_m=y_limit,
@@ -429,8 +444,8 @@ def test_shared_renderer_outputs_same_size_base_and_diagnostic_figures(
         frames,
         binned,
         intervals,
-        100.0,
-        (20.0, 80.0),
+        8354.0688,
+        (2280.0, 6380.0),
         diagnostic,
         show_candidates=True,
         y_limit_m=y_limit,
@@ -441,6 +456,10 @@ def test_shared_renderer_outputs_same_size_base_and_diagnostic_figures(
         assert base_image.width > 1500
         white = Image.new("RGB", base_image.size, "white")
         assert ImageChops.difference(base_image.convert("RGB"), white).getbbox()
+        right_edge = base_image.convert("RGB").crop(
+            (base_image.width - 3, 0, base_image.width, base_image.height)
+        )
+        assert all(min(pixel) >= 245 for pixel in right_edge.getdata())
         assert ImageChops.difference(
             base_image.convert("RGB"), diag_image.convert("RGB")
         ).getbbox()
@@ -475,4 +494,5 @@ def test_analysis_notes_include_evidence_and_prohibit_causal_claims() -> None:
     assert "Top 25%" in notes
     assert "不是统计显著性检验" in notes
     assert "不能证明" in notes
+    assert "abs(d⊥) > 5 m" in notes
     assert "证明存在第二条轨道" not in notes

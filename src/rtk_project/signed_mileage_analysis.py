@@ -159,6 +159,57 @@ def validate_vehicle_sources(
         )
 
 
+def load_analysis_inputs(project_root: Path) -> AnalysisInputs:
+    """读取三车正式 signed/matched CSV，并在返回前逐行核对。"""
+    signed_root = (
+        project_root
+        / "outputs/环形道/revised_analysis/signed_cross_track"
+    )
+    matched_root = (
+        project_root
+        / "outputs/环形道/reports/utm_formal/map_validation"
+    )
+    manifest_path = (
+        project_root / "outputs/环形道/revised_analysis/manifest.json"
+    )
+    loop_length_m = load_loop_length(manifest_path)
+    signed_paths = {
+        vehicle: signed_root / f"{vehicle}_signed_cross_track.csv"
+        for vehicle in VEHICLES
+    }
+    matched_paths = {
+        vehicle: matched_root / f"{vehicle}_正式运动段_matched_points.csv"
+        for vehicle in VEHICLES
+    }
+    frames = {}
+    for vehicle in VEHICLES:
+        signed = pd.read_csv(
+            signed_paths[vehicle],
+            encoding="utf-8-sig",
+            parse_dates=["time_gp_s"],
+        )
+        matched = pd.read_csv(
+            matched_paths[vehicle],
+            encoding="utf-8-sig",
+            parse_dates=["time"],
+        )
+        validate_vehicle_sources(
+            signed,
+            matched,
+            vehicle,
+            signed_paths[vehicle],
+            matched_paths[vehicle],
+            loop_length_m,
+        )
+        frames[vehicle] = signed
+    return AnalysisInputs(
+        frames=frames,
+        loop_length_m=loop_length_m,
+        signed_paths=signed_paths,
+        matched_paths=matched_paths,
+    )
+
+
 def build_bin_edges(
     loop_length_m: float, bin_width_m: float = 50.0
 ) -> np.ndarray:
@@ -523,6 +574,23 @@ def _interval_plot_pieces(
     return [(start, end)]
 
 
+def _mileage_ticks(
+    loop_length_m: float,
+    regular_step_m: float = 1000.0,
+    minimum_endpoint_gap_m: float = 500.0,
+) -> list[float]:
+    """生成含闭环精确终点、且避免末端标签过密的里程刻度。"""
+    ticks = list(np.arange(0.0, float(loop_length_m), regular_step_m))
+    if (
+        len(ticks) > 1
+        and float(loop_length_m) - ticks[-1] < minimum_endpoint_gap_m
+    ):
+        ticks.pop()
+    if not ticks or not np.isclose(ticks[-1], loop_length_m):
+        ticks.append(float(loop_length_m))
+    return [float(tick) for tick in ticks]
+
+
 def plot_signed_error_mileage(
     frames: Mapping[str, pd.DataFrame],
     binned: pd.DataFrame,
@@ -638,13 +706,14 @@ def plot_signed_error_mileage(
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
 
-    xticks = list(np.arange(0.0, loop_length_m, 1000.0))
-    if not np.isclose(xticks[-1], loop_length_m):
-        xticks.append(float(loop_length_m))
+    xticks = _mileage_ticks(loop_length_m)
     axes[-1].set_xticks(xticks)
     axes[-1].set_xticklabels(
         [f"{tick:.0f}" if tick < loop_length_m else f"{tick:.1f}" for tick in xticks]
     )
+    tick_labels = axes[-1].get_xticklabels()
+    tick_labels[0].set_horizontalalignment("left")
+    tick_labels[-1].set_horizontalalignment("right")
     axes[-1].set_xlabel("正式累计里程 S_match / m", fontsize=12)
     fig.suptitle(
         "有符号垂直轨道方向误差—正式累计里程",
@@ -845,6 +914,34 @@ def build_analysis_notes(
         if interval_rows
         else "没有区间同时满足全部探索性判据。"
     )
+    if intervals.empty:
+        priority_text = "当前没有可排序的空间集中偏置候选区间。"
+        upper_overlap_text = "当前没有候选区间可用于评价与几何上半环的重叠。"
+    else:
+        longest = intervals.nlargest(2, "number_of_bins").sort_values(
+            "start_mileage"
+        )
+        longest_ranges = []
+        for row in longest.itertuples(index=False):
+            if bool(row.crosses_loop_origin):
+                longest_ranges.append(
+                    f"{row.start_mileage:.0f}–{inputs.loop_length_m:.1f} / "
+                    f"0–{row.end_mileage:.0f} m"
+                )
+            else:
+                longest_ranges.append(
+                    f"{row.start_mileage:.0f}–{row.end_mileage:.0f} m"
+                )
+        priority_text = (
+            "按连续候选分箱数排序，最值得优先核查的里程段为 "
+            + "、".join(longest_ranges)
+            + "。"
+        )
+        upper_overlap_text = (
+            "全部候选区间均完全落在几何上半环范围内。"
+            if intervals["overlap_upper_half_ratio"].eq(1.0).all()
+            else "部分候选区间与几何上半环重叠，具体比例见候选区间 CSV。"
+        )
 
     region_rows = []
     upper_more_concentrated = True
@@ -872,15 +969,33 @@ def build_analysis_notes(
                 ]
             )
     region_table = _format_markdown_table(
-        ["vehicle", "region", "N", "signed median / m", "dominant sign ratio", "|d⊥| > 5 m", "median |d⊥| / m", "P95 |d⊥| / m"],
+        [
+            "vehicle",
+            "region",
+            "N",
+            "signed median / m",
+            "dominant sign ratio",
+            "abs(d⊥) > 5 m",
+            "median abs(d⊥) / m",
+            "P95 abs(d⊥) / m",
+        ],
         region_rows,
     )
 
     concentration_text = (
         "三车在上半环的 signed 中位数绝对值和 `|signed d⊥| > 5 m` 比例均高于其余环段，"
-        "支持高幅同侧偏置主要集中在几何上半环的判断。"
+        "支持高幅同侧偏置主要集中在几何上半环的判断；这种按 S_match 重复出现的里程结构也支持空间集中性，而不是单纯时间随机波动。"
         if upper_more_concentrated
         else "不同车辆的上半环与其余环段对比并非全部同向，当前结果只能提示局部空间集中，不能概括为三车一致集中于上半环。"
+    )
+    any_opposite = any(
+        bool((inputs.frames[vehicle]["signed_cross_track_m"] < 0.0).any())
+        for vehicle in VEHICLES
+    )
+    whole_loop_text = (
+        "三车全环均以正号（正式里程递增方向左侧）为主，但存在负号历元和局部反号分箱；因此不能写成“整圈全部偏左”。"
+        if any_opposite
+        else "三车在当前样本中均为正号，但这一结果仍只描述相对固定中心线的样本关系，不能外推为独立轨道真值。"
     )
 
     notes = f"""# 有符号垂直轨道方向误差—正式累计里程分析说明
@@ -899,13 +1014,15 @@ def build_analysis_notes(
 
 {whole_table}
 
-三车全环均以正号（正式里程递增方向左侧）为主，但并非整圈、每个历元全部同号；因此不能写成“整圈全部偏左”。局部反号分箱如下：
+{whole_loop_text} 局部反号分箱如下：
 
 {chr(10).join(reverse_lines)}
 
 ## 3. 空间集中偏置候选区间
 
 {interval_table}
+
+{priority_text} {upper_overlap_text}
 
 这些区间只表示满足预设探索性空间一致性规则，不是因果定位，也不是统计显著性结论。
 
