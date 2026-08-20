@@ -8,10 +8,14 @@ from rtk_project.signed_mileage_analysis import (
     InputConsistencyError,
     build_bin_edges,
     build_candidate_bins,
+    derive_upper_half_station_range,
     load_loop_length,
+    merge_candidate_intervals,
+    summarize_regions,
     summarize_vehicle_bins,
     validate_vehicle_sources,
 )
+from rtk_project.utm_map_matching import UtmTrack
 
 
 def _signed_frame() -> pd.DataFrame:
@@ -243,3 +247,116 @@ def test_candidate_bin_requires_all_three_same_sign_ratios() -> None:
     assert not bool(
         result.loc[result.mileage_bin_start == 100.0, "candidate_bin"].item()
     )
+
+
+def _candidate_rows(
+    flags: list[bool], signs: list[int], loop_length: float = 200.0
+) -> pd.DataFrame:
+    rows = []
+    for index, (flag, sign) in enumerate(zip(flags, signs)):
+        rows.append(
+            {
+                "mileage_bin_start": index * 50.0,
+                "mileage_bin_end": min((index + 1) * 50.0, loop_length),
+                "candidate_bin": flag,
+                "common_sign": sign if flag else 0,
+                "cross_vehicle_typical_bias": 2.0 + index,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def test_candidate_intervals_require_two_bins_without_expansion() -> None:
+    result = merge_candidate_intervals(
+        _candidate_rows([False, True, True, False], [0, 1, 1, 0]),
+        200.0,
+        (50.0, 150.0),
+    )
+
+    assert result[
+        ["start_mileage", "end_mileage", "number_of_bins"]
+    ].to_dict("records") == [
+        {
+            "start_mileage": 50.0,
+            "end_mileage": 150.0,
+            "number_of_bins": 2,
+        }
+    ]
+
+
+def test_candidate_intervals_merge_same_sign_across_loop_origin() -> None:
+    result = merge_candidate_intervals(
+        _candidate_rows([True, False, False, True], [1, 0, 0, 1]),
+        200.0,
+        (50.0, 150.0),
+    )
+
+    row = result.iloc[0]
+    assert row["start_mileage"] == 150.0
+    assert row["end_mileage"] == 50.0
+    assert row["number_of_bins"] == 2
+    assert bool(row["crosses_loop_origin"])
+
+
+def test_candidate_intervals_do_not_merge_opposite_signs_across_origin() -> None:
+    result = merge_candidate_intervals(
+        _candidate_rows([True, False, False, True], [1, 0, 0, -1]),
+        200.0,
+        (50.0, 150.0),
+    )
+
+    assert result.empty
+
+
+def test_candidate_intervals_break_when_common_sign_changes() -> None:
+    result = merge_candidate_intervals(
+        _candidate_rows([True, True, True, True], [1, 1, -1, -1]),
+        200.0,
+        (50.0, 150.0),
+    )
+
+    assert result[["number_of_bins", "common_sign"]].to_dict("records") == [
+        {"number_of_bins": 2, "common_sign": 1},
+        {"number_of_bins": 2, "common_sign": -1},
+    ]
+
+
+def test_upper_half_crossings_are_interpolated_from_map_northing() -> None:
+    track = UtmTrack(
+        epsg=32650,
+        lon=np.array([0.0, 1.0, 2.0, 3.0]),
+        lat=np.array([0.0, 1.0, 1.0, 0.0]),
+        easting_m=np.array([0.0, 1.0, 2.0, 3.0]),
+        northing_m=np.array([0.0, 2.0, 2.0, 0.0]),
+        station_m=np.array([0.0, 100.0, 200.0, 300.0]),
+        segment_piece=np.array(["a", "a", "a"], dtype=object),
+    )
+
+    assert derive_upper_half_station_range(
+        track, expected_rounded=None
+    ) == pytest.approx((50.0, 250.0))
+
+
+def test_region_summary_keeps_zero_share_outside_positive_and_negative() -> None:
+    frames = {
+        "主站": pd.DataFrame(
+            {
+                "official_station_m": [10.0, 20.0, 30.0, 75.0],
+                "signed_cross_track_m": [2.0, -1.0, 0.0, 6.0],
+            }
+        )
+    }
+
+    result = summarize_regions(frames, 100.0, (0.0, 50.0))
+
+    upper = result[
+        (result.vehicle == "主站") & (result.region == "上半环")
+    ].iloc[0]
+    other = result[
+        (result.vehicle == "主站") & (result.region == "其余环段")
+    ].iloc[0]
+    assert upper["positive_ratio"] == pytest.approx(1 / 3)
+    assert upper["negative_ratio"] == pytest.approx(1 / 3)
+    assert upper["dominant_sign"] == 0
+    assert other["abs_gt_5m_count"] == 1
+    assert other["abs_gt_5m_ratio"] == 1.0

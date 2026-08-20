@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Optional
 
 import numpy as np
 import pandas as pd
@@ -296,3 +296,187 @@ def build_candidate_bins(
         & result["cross_vehicle_typical_bias"].ge(q75)
     )
     return result
+
+
+def _linear_overlap(
+    start: float, end: float, region: tuple[float, float]
+) -> float:
+    return max(0.0, min(end, region[1]) - max(start, region[0]))
+
+
+def merge_candidate_intervals(
+    candidate_bins: pd.DataFrame,
+    loop_length_m: float,
+    upper_half: tuple[float, float],
+) -> pd.DataFrame:
+    """合并恒定共同符号的连续候选箱，并处理闭环 0/L 相邻性。"""
+    candidate_bins = candidate_bins.reset_index(drop=True)
+    runs: list[list[int]] = []
+    current: list[int] = []
+    current_sign = 0
+    for index, row in candidate_bins.iterrows():
+        flag = bool(row["candidate_bin"])
+        sign = int(row["common_sign"])
+        if flag and (not current or sign == current_sign):
+            current.append(index)
+            current_sign = sign
+        else:
+            if current:
+                runs.append(current)
+            current = [index] if flag else []
+            current_sign = sign if flag else 0
+    if current:
+        runs.append(current)
+
+    last_index = len(candidate_bins) - 1
+    if (
+        len(runs) >= 2
+        and runs[0][0] == 0
+        and runs[-1][-1] == last_index
+        and int(candidate_bins.iloc[runs[0][0]]["common_sign"])
+        == int(candidate_bins.iloc[runs[-1][0]]["common_sign"])
+    ):
+        circular = runs[-1] + runs[0]
+        runs = [circular] + runs[1:-1]
+
+    rows = []
+    for run in runs:
+        if len(run) < 2:
+            continue
+        selected = candidate_bins.iloc[run]
+        crosses = bool(np.any(np.diff(run) < 0))
+        start = float(selected.iloc[0]["mileage_bin_start"])
+        end = float(selected.iloc[-1]["mileage_bin_end"])
+        pieces = (
+            [(start, float(loop_length_m)), (0.0, end)]
+            if crosses
+            else [(start, end)]
+        )
+        length = sum(piece_end - piece_start for piece_start, piece_end in pieces)
+        overlap = sum(
+            _linear_overlap(piece_start, piece_end, upper_half)
+            for piece_start, piece_end in pieces
+        )
+        rows.append(
+            {
+                "interval_id": f"C{len(rows) + 1:02d}",
+                "start_mileage": start,
+                "end_mileage": end,
+                "number_of_bins": int(len(run)),
+                "common_sign": int(selected["common_sign"].iloc[0]),
+                "median_typical_bias": float(
+                    selected["cross_vehicle_typical_bias"].median()
+                ),
+                "max_typical_bias": float(
+                    selected["cross_vehicle_typical_bias"].max()
+                ),
+                "crosses_loop_origin": crosses,
+                "overlap_upper_half_m": float(overlap),
+                "overlap_upper_half_ratio": float(overlap / length),
+            }
+        )
+
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "interval_id",
+            "start_mileage",
+            "end_mileage",
+            "number_of_bins",
+            "common_sign",
+            "median_typical_bias",
+            "max_typical_bias",
+            "crosses_loop_origin",
+            "overlap_upper_half_m",
+            "overlap_upper_half_ratio",
+        ],
+    )
+
+
+def derive_upper_half_station_range(
+    track: object,
+    expected_rounded: Optional[tuple[float, float]] = (2280.0, 6380.0),
+) -> tuple[float, float]:
+    """由电子地图 Northing 中线交点独立推导几何上半环里程。"""
+    northing = np.asarray(track.northing_m, dtype=float)
+    station_values = np.asarray(track.station_m, dtype=float)
+    midline = (float(northing.min()) + float(northing.max())) / 2.0
+    entries = []
+    exits = []
+    for index in range(len(station_values) - 1):
+        n0 = float(northing[index])
+        n1 = float(northing[index + 1])
+        if n0 < midline <= n1 or n0 >= midline > n1:
+            fraction = (midline - n0) / (n1 - n0)
+            station = float(
+                station_values[index]
+                + fraction * (station_values[index + 1] - station_values[index])
+            )
+            if n0 < midline <= n1:
+                entries.append(station)
+            else:
+                exits.append(station)
+    if len(entries) != 1 or len(exits) != 1 or entries[0] >= exits[0]:
+        raise InputConsistencyError(
+            "expected one non-circular upper-half interval, "
+            f"got entries={entries}, exits={exits}"
+        )
+    derived = (entries[0], exits[0])
+    if expected_rounded is None:
+        return derived
+    rounded = tuple(float(round(value / 10.0) * 10.0) for value in derived)
+    if rounded != expected_rounded:
+        raise InputConsistencyError(
+            f"derived upper half {derived} rounds to {rounded}, "
+            f"expected {expected_rounded}"
+        )
+    return expected_rounded
+
+
+def summarize_regions(
+    frames: Mapping[str, pd.DataFrame],
+    loop_length_m: float,
+    upper_half: tuple[float, float] = (2280.0, 6380.0),
+) -> pd.DataFrame:
+    """分别汇总几何上半环与其余环段的逐车 signed 统计。"""
+    if upper_half[0] < 0.0 or upper_half[1] > loop_length_m:
+        raise ValueError("upper-half range must be inside the formal loop")
+    rows = []
+    for vehicle, frame in frames.items():
+        station = frame["official_station_m"].to_numpy(dtype=float)
+        upper_mask = (station >= upper_half[0]) & (station <= upper_half[1])
+        for region, mask in (("上半环", upper_mask), ("其余环段", ~upper_mask)):
+            values = frame.loc[mask, "signed_cross_track_m"].to_numpy(
+                dtype=float
+            )
+            if not len(values):
+                raise ValueError(f"{vehicle} has no epochs in {region}")
+            median = float(np.median(values))
+            sign = _dominant_sign(median)
+            positive_ratio = float(np.mean(values > 0.0))
+            negative_ratio = float(np.mean(values < 0.0))
+            absolute = np.abs(values)
+            rows.append(
+                {
+                    "vehicle": vehicle,
+                    "region": region,
+                    "N": int(len(values)),
+                    "signed_mean": float(np.mean(values)),
+                    "signed_median": median,
+                    "positive_ratio": positive_ratio,
+                    "negative_ratio": negative_ratio,
+                    "dominant_sign": sign,
+                    "dominant_sign_ratio": (
+                        positive_ratio
+                        if sign == 1
+                        else negative_ratio
+                        if sign == -1
+                        else np.nan
+                    ),
+                    "abs_gt_5m_count": int(np.sum(absolute > 5.0)),
+                    "abs_gt_5m_ratio": float(np.mean(absolute > 5.0)),
+                    "abs_signed_median": float(np.median(absolute)),
+                    "abs_signed_p95": float(np.quantile(absolute, 0.95)),
+                }
+            )
+    return pd.DataFrame(rows)
