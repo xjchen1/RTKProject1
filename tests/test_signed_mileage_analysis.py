@@ -495,4 +495,6 @@ def test_analysis_notes_include_evidence_and_prohibit_causal_claims() -> None:
     assert "不是统计显著性检验" in notes
     assert "不能证明" in notes
     assert "abs(d⊥) > 5 m" in notes
+    assert "三车同号率（主/从1/从2）" in notes
+    assert "三车最低同号率" not in notes
     assert "证明存在第二条轨道" not in notes

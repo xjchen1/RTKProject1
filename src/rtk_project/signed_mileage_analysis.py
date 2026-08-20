@@ -908,7 +908,14 @@ def build_analysis_notes(
     )
     interval_table = (
         _format_markdown_table(
-            ["ID", "正式里程", "连续箱数", "共同符号", "典型偏置中位数 / m", "三车最低同号率"],
+            [
+                "ID",
+                "正式里程",
+                "连续箱数",
+                "共同符号",
+                "典型偏置中位数 / m",
+                "三车同号率（主/从1/从2）",
+            ],
             interval_rows,
         )
         if interval_rows
