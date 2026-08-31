@@ -20,8 +20,8 @@ from lxml import etree
 
 ROOT = Path(__file__).resolve().parent
 REPORT_DIR = ROOT / "outputs" / "环形道" / "reports"
-SOURCE_DOCX = Path(
-    "/Users/chenxingjian/Downloads/"
+SOURCE_DOCX = Path.home() / (
+    "Downloads/"
     "环形道正式运动段电子地图匹配实验报告_Doppler速度修订_基线Doppler图替换.docx"
 )
 OUTPUT_DOCX = REPORT_DIR / "环形道正式运动段电子地图匹配实验报告_Doppler速度修订_legacy_finalize.docx"

@@ -585,7 +585,7 @@ Expected: compile exit 0；all tests pass。
 
 ```bash
 render_dir="$(mktemp -d)"
-.venv/bin/python /Users/chenxingjian/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/render_docx.py \
+.venv/bin/python "$HOME/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/render_docx.py" \
   outputs/环形道/reports/环形道正式运动段电子地图匹配实验报告_异常数据分析修订版.docx \
   --output_dir "$render_dir"
 ```

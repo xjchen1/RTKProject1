@@ -26,8 +26,8 @@ ROOT = Path(__file__).resolve().parent
 REPORT_DIR = ROOT / "outputs/环形道/revised_analysis"
 MARKDOWN = REPORT_DIR / "环形道电子地图匹配阶段性研究进展报告.md"
 OUTPUT = REPORT_DIR / "环形道电子地图匹配阶段性研究进展报告.docx"
-TABLE_GEOMETRY_DIR = Path(
-    "/Users/chenxingjian/.codex/plugins/cache/openai-primary-runtime/"
+TABLE_GEOMETRY_DIR = Path.home() / (
+    ".codex/plugins/cache/openai-primary-runtime/"
     "documents/26.819.11345/skills/documents/scripts"
 )
 sys.path.insert(0, str(TABLE_GEOMETRY_DIR))

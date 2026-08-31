@@ -8,7 +8,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 
-ROOT = Path("/Users/chenxingjian/日常/RTKProject1")
+ROOT = Path(__file__).resolve().parent
 IMG = ROOT / "outputs/环形道/revised_analysis"
 FINAL_ASSETS = IMG / "final_report_assets"
 OUT = ROOT / "outputs/环形道/revised_analysis/环形道电子地图匹配阶段性研究进展报告_最终版_导师讨论.docx"

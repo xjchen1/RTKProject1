@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- 用户原稿固定为 `/Users/chenxingjian/Downloads/环形道正式运动段电子地图匹配实验报告.docx`，只读使用，SHA256 为 `e0c6592f03a3971e85491bcf79b76e81d8baaeb3f2bb2a49ece9717765fea10d`。
+- 用户原稿固定为 `~/Downloads/环形道正式运动段电子地图匹配实验报告.docx`，只读使用，SHA256 为 `e0c6592f03a3971e85491bcf79b76e81d8baaeb3f2bb2a49ece9717765fea10d`。
 - 最终文件固定为 `outputs/环形道/reports/环形道正式运动段电子地图匹配实验报告_UTM正式里程综合修订版.docx`，不得覆盖原稿或已有修订版。
 - 正式运动阶段固定为 2026-04-16 07:11:31 至 07:45:00。
 - 地图匹配固定使用 EPSG:32650、固定两段主环线和有限线段垂直投影。
@@ -54,7 +54,7 @@
 def test_user_template_is_external_read_only_input_with_locked_hash(self):
     self.assertEqual(
         self.report.USER_REPORT_TEMPLATE,
-        Path("/Users/chenxingjian/Downloads/环形道正式运动段电子地图匹配实验报告.docx"),
+        Path.home() / "Downloads/环形道正式运动段电子地图匹配实验报告.docx",
     )
     self.assertEqual(
         self.report.USER_REPORT_TEMPLATE_SHA256,
@@ -81,7 +81,7 @@ Expected: FAIL，母版常量不存在且输出名仍为旧修订版。
 
 ```python
 USER_REPORT_TEMPLATE = Path(
-    "/Users/chenxingjian/Downloads/环形道正式运动段电子地图匹配实验报告.docx"
+    str(Path.home() / "Downloads/环形道正式运动段电子地图匹配实验报告.docx")
 )
 USER_REPORT_TEMPLATE_SHA256 = (
     "e0c6592f03a3971e85491bcf79b76e81d8baaeb3f2bb2a49ece9717765fea10d"
@@ -369,7 +369,7 @@ git commit -m "feat: integrate user-authored report with UTM results"
 - [ ] **Step 1: 验证原稿哈希并运行完整测试**
 
 ```bash
-shasum -a 256 '/Users/chenxingjian/Downloads/环形道正式运动段电子地图匹配实验报告.docx'
+shasum -a 256 "$HOME/Downloads/环形道正式运动段电子地图匹配实验报告.docx"
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
@@ -397,7 +397,8 @@ Expected: 10 表、22 幅唯一图片、DOCX 包完整；再次执行 `shasum` �
 - [ ] **Step 4: 渲染全部页面**
 
 ```bash
-.venv/bin/python /Users/chenxingjian/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/render_docx.py 'outputs/环形道/reports/环形道正式运动段电子地图匹配实验报告_UTM正式里程综合修订版.docx' --output_dir /private/tmp/ringroad-user-report-render --emit_pdf --verbose
+QA_DIR="$(mktemp -d)"
+.venv/bin/python "$HOME/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/render_docx.py" 'outputs/环形道/reports/环形道正式运动段电子地图匹配实验报告_UTM正式里程综合修订版.docx' --output_dir "$QA_DIR" --emit_pdf --verbose
 ```
 
 Expected: 若 LibreOffice 可用，输出全部页面 PNG；若仍缺少 `soffice`，使用 Microsoft Word 导出同一 DOCX 为 PDF，再用 `pdftoppm -png -r 150` 生成逐页 PNG。

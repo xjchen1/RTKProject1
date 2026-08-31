@@ -917,8 +917,8 @@ Expected: 测试通过且 `No errors detected`。
 完整阅读：
 
 ```text
-/Users/chenxingjian/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/tasks/create_edit.md
-/Users/chenxingjian/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/tasks/verify_render.md
+$HOME/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/tasks/create_edit.md
+$HOME/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/tasks/verify_render.md
 ```
 
 - [ ] **Step 2: 使用工作区依赖加载器解析文档运行时**
@@ -930,9 +930,9 @@ Expected: 测试通过且 `No errors detected`。
 创建临时目录后运行：
 
 ```bash
-DOCX='/Users/chenxingjian/日常/RTKProject1/outputs/环形道/reports/环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.docx'
+DOCX='outputs/环形道/reports/环形道正式运动段电子地图匹配实验报告_UTM正式里程修订版.docx'
 QA_DIR="$(mktemp -d)"
-"$BUNDLED_PYTHON" "/Users/chenxingjian/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/render_docx.py" \
+"$BUNDLED_PYTHON" "$HOME/.codex/plugins/cache/openai-primary-runtime/documents/26.805.11740/skills/documents/render_docx.py" \
   "$DOCX" --output_dir "$QA_DIR" --emit_pdf
 find "$QA_DIR" -maxdepth 1 -name 'page-*.png' -print | sort
 ```

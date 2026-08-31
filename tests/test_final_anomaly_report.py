@@ -55,7 +55,7 @@ class FinalReportOutputContractTests(unittest.TestCase):
     def test_user_template_is_external_read_only_input_with_locked_hash(self):
         self.assertEqual(
             self.report.USER_REPORT_TEMPLATE,
-            Path("/Users/chenxingjian/Downloads/环形道正式运动段电子地图匹配实验报告.docx"),
+            Path.home() / "Downloads/环形道正式运动段电子地图匹配实验报告.docx",
         )
         self.assertEqual(
             self.report.USER_REPORT_TEMPLATE_SHA256,

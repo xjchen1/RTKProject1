@@ -126,9 +126,7 @@ REPORT_ROOT = ROOT / "outputs" / "环形道" / "reports"
 UTM_FORMAL_ROOT = REPORT_ROOT / "utm_formal"
 # 正式母版受 SHA256 锁定。若确需换母版，应同时人工核对媒体文件位置、更新哈希，
 # 并重新运行最终成品校验，不能只把路径指向另一个 DOCX。
-USER_REPORT_TEMPLATE = Path(
-    "/Users/chenxingjian/Downloads/环形道正式运动段电子地图匹配实验报告.docx"
-)
+USER_REPORT_TEMPLATE = Path.home() / "Downloads/环形道正式运动段电子地图匹配实验报告.docx"
 USER_REPORT_TEMPLATE_SHA256 = (
     "e0c6592f03a3971e85491bcf79b76e81d8baaeb3f2bb2a49ece9717765fea10d"
 )
