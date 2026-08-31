@@ -1,10 +1,14 @@
 """Export formal circular-track trajectories to KML.
 
 关键算法索引：
-1. 固定轨道中心线：`build_fixed_centerline_pieces()` 从 `build_main_loop()` 生成唯一地图参考。
+1. 固定轨道中心线：`build_main_loop()` 构造原始闭合主环线，作为地图参考。
 2. 轨迹融合：主站 single LLH 轨迹 + moving base RTK ENU 基线 -> 从站 LLH 轨迹。
 3. 地图匹配：`match_trajectory_to_map()` 输出实际轨迹点和固定中心线投影点。
-4. KML 输出：每辆车同时写入实际解算轨迹、中心线投影轨迹和累计里程零点。
+4. KML 输出：每辆车同时写入实际解算轨迹、固定中心线投影轨迹和累计里程零点。
+
+常用调整区：``START/END``、输入结果路径以及 ``TRACK_STYLES``。正式中心线
+由 ``build_main_loop()`` 当前闭环构造包装为唯一 ``固定轨道中心线``；不要
+改回全部地图片段。运行会覆盖逐车/合并 KML、匹配 CSV、图片和摘要 JSON。
 """
 
 import json
@@ -54,14 +58,14 @@ TRACK_STYLES = {
     "从站2": ("ff2ca02c", "ff99dd99"),
 }
 
-
 def main() -> int:
+    """融合三车轨迹、匹配固定中心线并输出全部 KML/CSV/图表。"""
     configure_matplotlib()
     for directory in [REPORT_DIR, FIGURE_DIR, KML_DIR]:
         directory.mkdir(parents=True, exist_ok=True)
 
     electronic_map_pieces = load_electronic_map(MAP_DIR)
-    fixed_centerline_pieces = build_fixed_centerline_pieces(electronic_map_pieces)
+    fixed_centerline_pieces = build_fixed_centerline_pieces(build_main_loop(electronic_map_pieces))
     base_trajectory = filter_time_range(load_llh_solution(BASE_SINGLE_POS, status_filter="single"), START, END)
     rover_baselines = {
         "从站1": filter_time_range(load_baseline_solution(BASELINE_1, status_filter="rtk"), START, END),
@@ -81,7 +85,7 @@ def main() -> int:
         matched_by_vehicle[vehicle] = matched
         write_matched_csv(REPORT_DIR / f"{vehicle}_正式运动段_matched_points.csv", matched)
         plot_map_validation(
-            f"{vehicle} 正式运动段固定中心线匹配",
+            f"{vehicle} 正式运动段固定轨道中心线匹配",
             matched,
             fixed_centerline_pieces,
             FIGURE_DIR / f"{vehicle}_正式运动段_map_validation.png",
@@ -101,6 +105,7 @@ def main() -> int:
                 "trajectory_source": "base .O/.N single plus moving base RTK relative baselines",
                 "map_reference": "fixed track centerline",
                 "map_piece_count": len(fixed_centerline_pieces),
+                "map_pieces": [piece.name for piece in fixed_centerline_pieces],
                 "summaries": summary_rows,
                 "dominant_map_pieces": dominant_pieces,
             },
@@ -134,37 +139,40 @@ def main() -> int:
     return 0
 
 
-def build_fixed_centerline_pieces(pieces):
-    """Build the single fixed-centerline map piece used by formal KML export."""
-    loop = build_main_loop(pieces)
+def build_fixed_centerline_pieces(loop):
+    """把原始闭合主环线包装为 KML 导出唯一使用的固定中心线。"""
     return [
         MapPiece(
             name="固定轨道中心线",
             lon=loop["lon"],
             lat=loop["lat"],
-            alt=pd.Series([0.0] * len(loop["lon"])).to_numpy(),
+            alt=loop["lon"] * 0.0,
             columns=[],
         )
     ]
 
 
 def configure_matplotlib() -> None:
+    """配置中文字体和 ggplot 样式。"""
     plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "SimHei"]
     plt.rcParams["axes.unicode_minus"] = False
     plt.style.use("ggplot")
 
 
 def write_matched_csv(path: Path, matched: pd.DataFrame) -> None:
+    """将匹配时间索引格式化到毫秒并覆盖写出 CSV。"""
     output_frame = matched.reset_index()
     output_frame["time"] = pd.to_datetime(output_frame["time"]).dt.strftime("%Y-%m-%d %H:%M:%S.%f").str[:-3]
     output_frame.to_csv(path, index=False, encoding="utf-8-sig")
 
 
 def write_vehicle_kml(path: Path, vehicle: str, matched: pd.DataFrame) -> None:
+    """写单车实际轨迹、中心线投影轨迹及各自零点。"""
     write_kml_document(path, f"{vehicle} 正式运动段轨迹", {vehicle: matched})
 
 
 def write_combined_kml(path: Path, matched_by_vehicle: dict[str, pd.DataFrame]) -> None:
+    """将三车两类轨迹和零点写入同一个 KML 文档。"""
     write_kml_document(path, "环形道正式运动段三车轨迹", matched_by_vehicle)
 
 
@@ -224,6 +232,7 @@ def write_kml_document(path: Path, name: str, matched_by_vehicle: dict[str, pd.D
 
 
 def line_style(style_id: str, color: str, width: int) -> str:
+    """生成 KML LineStyle XML；颜色格式为 aabbggrr。"""
     return f"""    <Style id="{escape(style_id)}">
       <LineStyle>
         <color>{escape(color)}</color>
@@ -234,6 +243,7 @@ def line_style(style_id: str, color: str, width: int) -> str:
 
 
 def icon_style(style_id: str, color: str) -> str:
+    """生成累计里程零点图标样式 XML。"""
     return f"""    <Style id="{escape(style_id)}">
       <IconStyle>
         <color>{escape(color)}</color>
@@ -247,6 +257,7 @@ def icon_style(style_id: str, color: str) -> str:
 
 
 def line_placemark(name: str, style_id: str, coordinates) -> str:
+    """生成贴地折线 Placemark；坐标顺序为 lon,lat,alt。"""
     coordinate_text = "\n".join(f"{lon:.10f},{lat:.10f},{alt:.3f}" for lon, lat, alt in coordinates)
     return f"""    <Placemark>
       <name>{escape(name)}</name>
@@ -263,6 +274,7 @@ def line_placemark(name: str, style_id: str, coordinates) -> str:
 
 
 def point_placemark(name: str, style_id: str, lon: float, lat: float, description: str) -> str:
+    """生成贴地零点 Placemark，并对名称和描述做 XML 转义。"""
     return f"""    <Placemark>
       <name>{escape(name)}</name>
       <description>{escape(description)}</description>

@@ -142,6 +142,12 @@ def match_trajectory_to_utm_track(trajectory: pd.DataFrame, track: UtmTrack) -> 
         official_station = track.station_m[segment_index] + t * (
             track.station_m[segment_index + 1] - track.station_m[segment_index]
         )
+        cross = dx[segment_index] * (north - projected_n[segment_index]) - dy[segment_index] * (
+            east - projected_e[segment_index]
+        )
+        signed_distance = 0.0 if abs(cross) <= 1e-12 else float(
+            np.copysign(distance[segment_index], cross)
+        )
         row = {
             "time": timestamp,
             "lon": float(source.lon),
@@ -158,6 +164,8 @@ def match_trajectory_to_utm_track(trajectory: pd.DataFrame, track: UtmTrack) -> 
             "official_station_m": float(official_station),
             "vertical_track_error_m": float(distance[segment_index]),
             "distance_m": float(distance[segment_index]),
+            "signed_cross_track_m": signed_distance,
+            "cross_side": "on" if signed_distance == 0.0 else ("left" if signed_distance > 0.0 else "right"),
         }
         for column in ("h", "Q", "ns"):
             if hasattr(source, column):

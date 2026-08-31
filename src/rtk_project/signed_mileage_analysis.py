@@ -607,8 +607,13 @@ def plot_signed_error_mileage(
     blue_point = "#2F6B9A"
     blue_line = "#174A73"
     blue_iqr = "#79A9D1"
-    upper_gray = "#D9DDE3"
-    candidate_gold = "#F4D58D"
+    # Keep the two spatial encodings deliberately distinct: the upper-half
+    # region is a cool blue-gray map-derived background, while the candidate
+    # intervals use a warm orange accent with visible boundaries and labels.
+    upper_gray = "#B8C7D8"
+    upper_edge = "#6E8298"
+    candidate_gold = "#E8A23A"
+    candidate_edge = "#A95F12"
     ink = "#343A40"
     threshold_gray = "#6C757D"
 
@@ -620,6 +625,7 @@ def plot_signed_error_mileage(
         sharey=True,
         facecolor="white",
     )
+    clipped_counts: list[tuple[str, int, int]] = []
     for ax, vehicle in zip(axes, VEHICLES):
         source = frames[vehicle]
         stats = binned[
@@ -633,12 +639,23 @@ def plot_signed_error_mileage(
         ax.axvspan(
             upper_half[0],
             upper_half[1],
-            color=upper_gray,
-            alpha=0.32,
+            facecolor=upper_gray,
+            alpha=0.34,
             zorder=0,
         )
+        for boundary in upper_half:
+            ax.axvline(
+                boundary,
+                color=upper_edge,
+                linewidth=1.1,
+                linestyle=(0, (3, 2)),
+                alpha=0.88,
+                zorder=1,
+            )
         if show_candidates:
-            for row in intervals.itertuples(index=False):
+            for candidate_index, row in enumerate(
+                intervals.itertuples(index=False)
+            ):
                 pieces = _interval_plot_pieces(
                     float(row.start_mileage),
                     float(row.end_mileage),
@@ -649,14 +666,59 @@ def plot_signed_error_mileage(
                     ax.axvspan(
                         start,
                         end,
-                        color=candidate_gold,
-                        alpha=0.30,
+                        facecolor=candidate_gold,
+                        alpha=0.34,
+                        edgecolor=candidate_edge,
+                        linewidth=0.9,
                         zorder=1,
                     )
+                    # Label every candidate directly on every vehicle panel;
+                    # the labels remain readable even when the plot is scaled
+                    # down for a report or slide.
+                    ax.text(
+                        (start + end) / 2.0,
+                        0.95 if candidate_index % 2 == 0 else 0.87,
+                        str(row.interval_id),
+                        transform=ax.get_xaxis_transform(),
+                        ha="center",
+                        va="top",
+                        fontsize=8.5,
+                        fontweight="bold",
+                        color=candidate_edge,
+                        bbox=dict(
+                            boxstyle="round,pad=0.14",
+                            facecolor="white",
+                            edgecolor="none",
+                            alpha=0.72,
+                        ),
+                        zorder=7,
+                    )
 
+        ax.text(
+            upper_half[0] + 55.0,
+            0.985,
+            f"几何上半环 {upper_half[0]:.0f}–{upper_half[1]:.0f} m",
+            transform=ax.get_xaxis_transform(),
+            ha="left",
+            va="top",
+            fontsize=8.5,
+            color=upper_edge,
+            fontweight="bold",
+            bbox=dict(
+                boxstyle="round,pad=0.16",
+                facecolor="white",
+                edgecolor=upper_edge,
+                linewidth=0.6,
+                alpha=0.82,
+            ),
+            zorder=7,
+        )
+
+        source_x = source["official_station_m"].to_numpy(dtype=float)
+        source_y = source["signed_cross_track_m"].to_numpy(dtype=float)
         ax.scatter(
-            source["official_station_m"].to_numpy(dtype=float),
-            source["signed_cross_track_m"].to_numpy(dtype=float),
+            source_x,
+            source_y,
             s=10,
             alpha=0.25,
             color=blue_point,
@@ -664,6 +726,54 @@ def plot_signed_error_mileage(
             rasterized=True,
             zorder=2,
         )
+        high_mask = source_y > float(y_limit_m)
+        low_mask = source_y < -float(y_limit_m)
+        high_count = int(np.sum(high_mask))
+        low_count = int(np.sum(low_mask))
+        clipped_counts.append((vehicle, high_count, low_count))
+        if high_count:
+            ax.scatter(
+                source_x[high_mask],
+                np.full(high_count, float(y_limit_m) * 0.985),
+                marker="^",
+                s=28,
+                color=candidate_edge,
+                edgecolors="white",
+                linewidths=0.5,
+                clip_on=False,
+                zorder=8,
+            )
+        if low_count:
+            ax.scatter(
+                source_x[low_mask],
+                np.full(low_count, -float(y_limit_m) * 0.985),
+                marker="v",
+                s=28,
+                color=candidate_edge,
+                edgecolors="white",
+                linewidths=0.5,
+                clip_on=False,
+                zorder=8,
+            )
+        if high_count or low_count:
+            ax.text(
+                0.995,
+                0.035,
+                f"超出显示范围：+{high_count} / -{low_count} 点",
+                transform=ax.transAxes,
+                ha="right",
+                va="bottom",
+                fontsize=8.5,
+                color=candidate_edge,
+                bbox=dict(
+                    boxstyle="round,pad=0.16",
+                    facecolor="white",
+                    edgecolor=candidate_edge,
+                    linewidth=0.5,
+                    alpha=0.82,
+                ),
+                zorder=8,
+            )
         ax.fill_between(
             centers,
             stats["p25"].to_numpy(dtype=float),
@@ -745,7 +855,9 @@ def plot_signed_error_mileage(
         ),
         Patch(
             facecolor=upper_gray,
-            alpha=0.32,
+            edgecolor=upper_edge,
+            linewidth=0.8,
+            alpha=0.55,
             label=f"几何上半环（{upper_half[0]:.0f}–{upper_half[1]:.0f} m）",
         ),
     ]
@@ -753,8 +865,24 @@ def plot_signed_error_mileage(
         handles.append(
             Patch(
                 facecolor=candidate_gold,
-                alpha=0.30,
-                label="空间集中偏置候选区间",
+                edgecolor=candidate_edge,
+                linewidth=0.8,
+                alpha=0.55,
+                label="空间集中偏置候选区间（C01–C06）",
+            )
+        )
+    if any(high or low for _, high, low in clipped_counts):
+        handles.append(
+            Line2D(
+                [],
+                [],
+                marker="^",
+                linestyle="none",
+                color=candidate_edge,
+                markeredgecolor="white",
+                markeredgewidth=0.5,
+                markersize=6,
+                label=f"超出显示范围 ±{y_limit_m:.0f} m 的点",
             )
         )
     fig.legend(
@@ -765,11 +893,19 @@ def plot_signed_error_mileage(
         frameon=False,
         fontsize=10,
     )
+    footer_text = (
+        "正值：相对正式累计里程递增方向位于轨道中心线左侧；负值：位于右侧。"
+        "±5 m 为当前工程筛查阈值。"
+    )
+    if any(high or low for _, high, low in clipped_counts):
+        footer_text += (
+            f"  本图为细节放大版，纵轴显示范围为 ±{y_limit_m:.0f} m；"
+            "边界三角表示超出显示范围的逐历元点。"
+        )
     fig.text(
         0.5,
         0.014,
-        "正值：相对正式累计里程递增方向位于轨道中心线左侧；负值：位于右侧。"
-        "±5 m 为当前工程筛查阈值。",
+        footer_text,
         ha="center",
         fontsize=10,
         color=ink,
@@ -778,7 +914,7 @@ def plot_signed_error_mileage(
         left=0.09, right=0.985, bottom=0.075, top=0.90, hspace=0.20
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=220, facecolor="white")
+    fig.savefig(output_path, dpi=260, facecolor="white")
     plt.close(fig)
 
 
